@@ -107,20 +107,35 @@ class ExportEngine(
         sb.appendLine("# Brightness Normalization,${run.settings.enableBrightnessNormalization}")
         sb.appendLine("# Image Alignment,${run.settings.enableImageAlignment}")
         sb.appendLine("# Min Region Size Px,${run.settings.minRegionSizePixels}")
+        sb.appendLine("# Region Mode,${run.settings.regionMode.label}")
+        sb.appendLine("# Sub-Pixel Tracking,${run.settings.enableSubPixelTracking}")
+        sb.appendLine("# Micro-Motion Alert Threshold Px,${run.settings.microMotionThresholdPx}")
+        sb.appendLine("# Peak Micro-Motion Px,${String.format(java.util.Locale.US, "%.3f", run.summary.peakMicroMotionPx)}")
+        sb.appendLine("# Micro-Movement Frames,${run.summary.microMovementFrameCount}")
         sb.appendLine("# Frames Analyzed,${run.summary.framesAnalyzed}")
         sb.appendLine("# Frames Skipped,${run.summary.framesSkipped}")
         sb.appendLine("# Cumulative Changed Pixels,${run.summary.cumulativeChangedPixels}")
         sb.appendLine("# Cumulative Changed Pct,${String.format(java.util.Locale.US, "%.4f", run.summary.cumulativePercentage)}")
-        sb.appendLine("frame_index,timestamp_ms,timestamp_formatted,changed_pixels,total_pixels,changed_percentage,average_difference,max_difference,detected_region_count,alignment_success,alignment_dx,alignment_dy")
+        sb.appendLine("frame_index,timestamp_ms,timestamp_formatted,changed_pixels,total_pixels,changed_percentage,average_difference,max_difference,detected_region_count,alignment_success,alignment_dx,alignment_dy,zone_a_dx_px,zone_a_dy_px,zone_a_mag_px,relative_joint_dx_px,relative_joint_dy_px,relative_joint_mag_px,micro_movement_detected")
         for (f in run.frames) {
             val alSuccess = f.alignmentResult?.success?.toString() ?: "n/a"
             val alDx = f.alignmentResult?.dx ?: 0
             val alDy = f.alignmentResult?.dy ?: 0
+            val mm = f.microMotion
+            val aDx = mm?.primaryShift?.dx ?: 0f
+            val aDy = mm?.primaryShift?.dy ?: 0f
+            val aMag = mm?.primaryShift?.magnitudePx ?: 0f
+            val rDx = mm?.relativeShiftDx ?: 0f
+            val rDy = mm?.relativeShiftDy ?: 0f
+            val rMag = mm?.relativeMagnitudePx ?: 0f
+            val mmFlag = mm?.microMovementDetected ?: false
             sb.appendLine(
                 "${f.frameIndex},${f.timestampMs},${FormatUtils.formatTimestampMs(f.timestampMs)}," +
                     "${f.changedPixels},${f.totalPixels},${String.format(java.util.Locale.US, "%.4f", f.changedPercentage)}," +
                     "${String.format(java.util.Locale.US, "%.4f", f.averageDifference)},${f.maxDifference}," +
-                    "${f.detectedRegionCount},$alSuccess,$alDx,$alDy"
+                    "${f.detectedRegionCount},$alSuccess,$alDx,$alDy," +
+                    "${String.format(java.util.Locale.US, "%.3f", aDx)},${String.format(java.util.Locale.US, "%.3f", aDy)},${String.format(java.util.Locale.US, "%.3f", aMag)}," +
+                    "${String.format(java.util.Locale.US, "%.3f", rDx)},${String.format(java.util.Locale.US, "%.3f", rDy)},${String.format(java.util.Locale.US, "%.3f", rMag)},$mmFlag"
             )
         }
         return sb.toString()
@@ -191,12 +206,17 @@ class ExportEngine(
         val maxFrameRows = run.frames.take(500)
         val rowsHtml = buildString {
             for (f in maxFrameRows) {
+                val microVal = f.microMotion?.let { mm ->
+                    val mag = mm.relativeMagnitudePx ?: mm.primaryShift.magnitudePx
+                    val flag = if (mm.microMovementDetected) " *" else ""
+                    String.format(java.util.Locale.US, "%.3f%s", mag, flag)
+                } ?: "-"
                 append(
                     "<tr><td>${f.frameIndex}</td><td>${escapeHtml(FormatUtils.formatTimestampMs(f.timestampMs))}</td>" +
                         "<td>${FormatUtils.formatPixelCount(f.changedPixels)}</td>" +
                         "<td>${FormatUtils.formatPercentage(f.changedPercentage)}</td>" +
                         "<td>${String.format(java.util.Locale.US, "%.2f", f.averageDifference)}</td>" +
-                        "<td>${f.maxDifference}</td><td>${f.detectedRegionCount}</td></tr>\n"
+                        "<td>${f.maxDifference}</td><td>${f.detectedRegionCount}</td><td>$microVal</td></tr>\n"
                 )
             }
         }
@@ -241,14 +261,15 @@ class ExportEngine(
                 <h2>Processing Configuration</h2>
                 <div class="card">
                   Threshold: ${run.settings.threshold} (0&ndash;255) &bull;
+                  Region Mode: ${escapeHtml(run.settings.regionMode.label)} &bull;
+                  Peak Micro-Motion: ${String.format(java.util.Locale.US, "%.2f px", run.summary.peakMicroMotionPx)} &bull;
                   Brightness Normalization: ${run.settings.enableBrightnessNormalization} &bull;
                   Image Alignment: ${run.settings.enableImageAlignment} &bull;
-                  Min Region Size: ${run.settings.minRegionSizePixels} px &bull;
-                  Region Sensitivity: ${String.format(java.util.Locale.US, "%.2f", run.settings.regionSensitivity)}
+                  Min Region Size: ${run.settings.minRegionSizePixels} px
                 </div>
                 <h2>Frame Results (${run.frames.size} total${if (run.frames.size > maxFrameRows.size) ", showing first ${maxFrameRows.size}" else ""})</h2>
                 <table>
-                  <thead><tr><th>Frame</th><th>Timestamp</th><th>Changed Px</th><th>Changed %</th><th>Avg Diff</th><th>Max Diff</th><th>Regions</th></tr></thead>
+                  <thead><tr><th>Frame</th><th>Timestamp</th><th>Changed Px</th><th>Changed %</th><th>Avg Diff</th><th>Max Diff</th><th>Regions</th><th>Micro-Motion (px)</th></tr></thead>
                   <tbody>
                     $rowsHtml
                   </tbody>
@@ -368,11 +389,25 @@ class ExportEngine(
                         val processed = pipeline.processFrame(frameStats.frameIndex, frameStats.timestampMs, compBuf)
                         cumMap.accumulate(processed.diffResult.binaryMask, frameStats.timestampMs)
                         PixelDiffEngine.renderColorOverlayPixels(
-                            processed.normalizedComparison.pixels,
-                            processed.diffResult.rawDiffValues,
-                            processed.diffResult.binaryMask,
-                            overlayPixels
+                            comparisonPixels = processed.normalizedComparison.pixels,
+                            rawDiffValues = processed.diffResult.rawDiffValues,
+                            binaryMask = processed.diffResult.binaryMask,
+                            gainMultiplier = 1,
+                            outPixels = overlayPixels
                         )
+                        if (run.settings.regionMode != com.example.domain.model.AnalysisRegionMode.FULL_FRAME) {
+                            val primary = run.settings.primaryRoi.toPixelBounds(refBuffer.width, refBuffer.height)
+                            val secondary = if (run.settings.regionMode == com.example.domain.model.AnalysisRegionMode.DUAL_JOINT_ROI) {
+                                run.settings.secondaryRoi.toPixelBounds(refBuffer.width, refBuffer.height)
+                            } else null
+                            PixelDiffEngine.drawRoiBorders(
+                                overlayPixels,
+                                refBuffer.width,
+                                refBuffer.height,
+                                primary,
+                                secondary
+                            )
+                        }
                         overlayBmp.setPixels(overlayPixels, 0, refBuffer.width, 0, 0, refBuffer.width, refBuffer.height)
 
                         val canvas: Canvas = inputSurface.lockCanvas(null)

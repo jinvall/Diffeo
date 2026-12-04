@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.0] - 2026-12-03
+### Added
+- **Region-of-Interest (ROI) & Butt-Joint Micro-Movement Mode:** Added `FULL_FRAME`, `SINGLE_ROI`, and `DUAL_JOINT_ROI` (`Joint (A vs B)`) modes in `WorkspaceScreen` and `SettingsScreen`.
+- **Interactive ROI Overlay:** Added `RoiSelectorOverlay` for dragging and resizing Zone A (Cyan) and Zone B (Amber) over the reference frame, plus 1-tap `Split Vertical Joint (A | B)` and `Split Horizontal Joint` presets.
+- **Sub-Pixel Displacement Engine (`MicroMotionAnalyzer`):** Added coarse-to-fine continuous bilinear ZNCC tracking (`0.25 -> 0.05 -> 0.015 px` stages) computing individual zone shifts and relative butt-joint slip `(dxB - dxA, dyB - dyA)` independent of shared camera vibration.
+- **ROI-Scoped Diff & Visualization:** Scoped `PixelDiffEngine` and `CumulativeChangeMap` percentages to active ROI pixels, added `1x / 4x / 8x` Visual Gain amplification, rendered crisp ROI outlines on inspection/exported images & MP4s, and added peak micro-motion jump & `Micro-Motion` frame filtering in `ResultsScreen`.
+- **Exports & Tests:** Added Zone A & relative joint micro-motion columns/summaries to CSV, JSON, and HTML exports, Room schema `v2` micro-motion persistence, and 4 new tests (21 total passing).
+
 ## [1.0.0] - 2026-12-03
 ### Added
 - Complete native Android Jetpack Compose application (**Video Pixel Diff**).

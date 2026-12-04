@@ -1,9 +1,12 @@
 package com.example.processing
 
 import com.example.alignment.ImageAligner
+import com.example.alignment.MicroMotionAnalyzer
 import com.example.domain.model.AlignmentResult
+import com.example.domain.model.AnalysisRegionMode
 import com.example.domain.model.ComparisonSettings
 import com.example.domain.model.FrameDiffStats
+import com.example.domain.model.PixelBounds
 
 data class ProcessedFrameArtifacts(
     val stats: FrameDiffStats,
@@ -13,7 +16,8 @@ data class ProcessedFrameArtifacts(
 
 /**
  * Reusable single-frame pipeline that normalizes dimensions, optionally aligns and normalizes
- * brightness, computes raw pixel differences + threshold mask + regions, and reuses buffers.
+ * brightness, measures sub-pixel ROI micro-movement, computes raw pixel differences + threshold mask,
+ * and detects connected regions.
  */
 class FrameComparisonPipeline(
     private val referenceBuffer: PixelBuffer,
@@ -30,6 +34,15 @@ class FrameComparisonPipeline(
     private val binaryMaskBuffer = ByteArray(totalPixels)
     private val regionDetector = RegionDetector(width, height)
 
+    val activeRegions: List<PixelBounds>? = when (settings.regionMode) {
+        AnalysisRegionMode.FULL_FRAME -> null
+        AnalysisRegionMode.SINGLE_ROI -> listOf(settings.primaryRoi.toPixelBounds(width, height))
+        AnalysisRegionMode.DUAL_JOINT_ROI -> listOf(
+            settings.primaryRoi.toPixelBounds(width, height),
+            settings.secondaryRoi.toPixelBounds(width, height)
+        )
+    }
+
     fun processFrame(
         frameIndex: Int,
         timestampMs: Long,
@@ -43,7 +56,7 @@ class FrameComparisonPipeline(
             reusePixels = resizeBuffer
         )
 
-        // 2. Optional image alignment
+        // 2. Optional full-frame image alignment (if enabled)
         var alignmentResult: AlignmentResult? = null
         val alignedFrame = if (settings.enableImageAlignment) {
             val (aligned, res) = ImageAligner.alignComparisonToReference(
@@ -68,16 +81,24 @@ class FrameComparisonPipeline(
             alignedFrame
         }
 
-        // 4. Calculate absolute pixel differences & threshold mask
+        // 4. Sub-pixel ROI micro-movement measurement (measured before pixel thresholding)
+        val microMotion = MicroMotionAnalyzer.analyze(
+            reference = referenceBuffer,
+            comparison = preparedFrame,
+            settings = settings
+        )
+
+        // 5. Calculate absolute pixel differences & threshold mask (scoped to ROI when selected)
         val diffResult = PixelDiffEngine.compare(
             reference = referenceBuffer,
             comparison = preparedFrame,
             threshold = settings.threshold,
+            activeRegions = activeRegions,
             reuseRawDiff = rawDiffBuffer,
             reuseBinaryMask = binaryMaskBuffer
         )
 
-        // 5. Region detection
+        // 6. Region detection
         val regions = if (diffResult.changedPixels > 0) {
             regionDetector.detectRegions(
                 binaryMask = diffResult.binaryMask,
@@ -102,6 +123,7 @@ class FrameComparisonPipeline(
             detectedRegionCount = regions.size,
             detectedRegions = regions,
             alignmentResult = alignmentResult,
+            microMotion = microMotion,
             hasSavedArtifacts = false
         )
 

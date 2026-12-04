@@ -60,11 +60,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.AnalysisProgress
+import com.example.domain.model.AnalysisRegionMode
 import com.example.domain.model.AnalysisStatus
 import com.example.domain.model.FrameDiffStats
+import com.example.domain.model.MicroMotionStats
 import com.example.ui.InspectionViewMode
 import com.example.ui.InspectorUiState
 import com.example.ui.components.ZoomableImageViewport
+import com.example.ui.theme.SuccessGreen
 import com.example.utils.FormatUtils
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -75,6 +78,8 @@ fun ResultsScreen(
     onSelectViewMode: (InspectionViewMode) -> Unit,
     onSelectFrame: (FrameDiffStats) -> Unit,
     onToggleChangedOnly: () -> Unit,
+    onToggleMicroMotionOnly: () -> Unit,
+    onSetDiffGainMultiplier: (Int) -> Unit,
     onToggleCumulativeBinaryMask: () -> Unit,
     onPause: (Long) -> Unit,
     onResume: (Long) -> Unit,
@@ -146,8 +151,12 @@ fun ResultsScreen(
         uri?.let { onExportHtml(it, "${baseFilePrefix}_report.html") }
     }
 
-    val displayedFrames = remember(run.frames, state.showChangedFramesOnly) {
-        if (state.showChangedFramesOnly) run.frames.filter { it.changedPixels > 0 } else run.frames
+    val displayedFrames = remember(run.frames, state.showChangedFramesOnly, state.showMicroMotionOnly) {
+        run.frames.filter { frame ->
+            val passChanged = !state.showChangedFramesOnly || frame.changedPixels > 0
+            val passMicro = !state.showMicroMotionOnly || (frame.microMotion?.microMovementDetected == true)
+            passChanged && passMicro
+        }
     }
 
     val activeBitmap = when (state.viewMode) {
@@ -190,7 +199,7 @@ fun ResultsScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${if (run.settings.scanEveryFrame) "Exhaustive scan" else "Sampled (${run.settings.samplingIntervalMs}ms)"} • Thr > ${run.settings.threshold} • ${run.analysisWidth}×${run.analysisHeight}",
+                            text = "${run.settings.regionMode.label} • ${if (run.settings.scanEveryFrame) "Exhaustive" else "Sampled"} • Thr > ${run.settings.threshold} • ${run.analysisWidth}×${run.analysisHeight}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -275,6 +284,31 @@ fun ResultsScreen(
                 }
             }
 
+            // Visual Diff Gain Controls for faint micro-movements
+            if (state.viewMode == InspectionViewMode.ABSOLUTE_DIFF || state.viewMode == InspectionViewMode.COLOR_OVERLAY) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Visual Gain:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        listOf(1, 4, 8).forEach { gain ->
+                            FilterChip(
+                                selected = state.diffGainMultiplier == gain,
+                                onClick = { onSetDiffGainMultiplier(gain) },
+                                label = { Text("${gain}x") },
+                                modifier = Modifier.testTag("diff_gain_${gain}x_chip")
+                            )
+                        }
+                    }
+                }
+            }
+
             // Pinch-to-Zoom & Pan Viewport
             item {
                 ZoomableImageViewport(
@@ -340,6 +374,10 @@ fun ResultsScreen(
                             StatPill("Cumulative %", FormatUtils.formatPercentage(run.summary.cumulativePercentage))
                             StatPill("Analyzed / Skipped", "${run.summary.framesAnalyzed} / ${run.summary.framesSkipped}")
                             StatPill("Cumulative Regions", "${run.summary.cumulativeRegionCount}")
+                            if (run.summary.microMovementFrameCount > 0 || run.summary.peakMicroMotionPx > 0f) {
+                                StatPill("Peak Micro-Motion", String.format(java.util.Locale.US, "%.2f px", run.summary.peakMicroMotionPx))
+                                StatPill("Micro-Motion Frames", "${run.summary.microMovementFrameCount}")
+                            }
                         }
 
                         if (state.viewMode == InspectionViewMode.CUMULATIVE_MAP) {
@@ -373,6 +411,22 @@ fun ResultsScreen(
                 }
             }
 
+            // Sub-Pixel & Joint Micro-Motion Telemetry Card
+            state.selectedFrame?.microMotion?.let { micro ->
+                item {
+                    val peakMicroFrame = run.frames.firstOrNull {
+                        it.timestampMs == run.summary.peakMicroMotionTimestampMs && run.summary.peakMicroMotionPx > 0f
+                    }
+                    MicroMotionTelemetryCard(
+                        micro = micro,
+                        thresholdPx = run.settings.microMotionThresholdPx,
+                        peakTimestampMs = if (run.summary.peakMicroMotionPx > 0f) run.summary.peakMicroMotionTimestampMs else null,
+                        peakMicroPx = run.summary.peakMicroMotionPx,
+                        onJumpToPeakMicro = peakMicroFrame?.let { f -> { onSelectFrame(f) } }
+                    )
+                }
+            }
+
             // Current Selected Frame Statistics
             if (state.selectedFrame != null) {
                 val frame = state.selectedFrame
@@ -395,7 +449,7 @@ fun ResultsScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 StatPill("Changed Pixels", FormatUtils.formatPixelCount(frame.changedPixels))
-                                StatPill("Total Pixels", FormatUtils.formatPixelCount(frame.totalPixels))
+                                StatPill("Evaluated Pixels", FormatUtils.formatPixelCount(frame.totalPixels))
                                 StatPill("% Changed", FormatUtils.formatPercentage(frame.changedPercentage))
                                 StatPill("Avg Diff", String.format(java.util.Locale.US, "%.2f", frame.averageDifference))
                                 StatPill("Max Diff", "${frame.maxDifference}")
@@ -415,27 +469,39 @@ fun ResultsScreen(
 
             // Timestamped Frame Results List Header
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = "TIMESTAMPED FRAMES (${displayedFrames.size})",
                         style = MaterialTheme.typography.labelLarge
                     )
-                    FilterChip(
-                        selected = state.showChangedFramesOnly,
-                        onClick = onToggleChangedOnly,
-                        leadingIcon = { Icon(Icons.Filled.FilterList, contentDescription = null) },
-                        label = { Text("Changed Only") },
-                        modifier = Modifier.testTag("changed_only_filter_chip")
-                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        FilterChip(
+                            selected = state.showChangedFramesOnly,
+                            onClick = onToggleChangedOnly,
+                            leadingIcon = { Icon(Icons.Filled.FilterList, contentDescription = null) },
+                            label = { Text("Changed Only") },
+                            modifier = Modifier.testTag("changed_only_filter_chip")
+                        )
+                        if (run.settings.enableSubPixelTracking) {
+                            FilterChip(
+                                selected = state.showMicroMotionOnly,
+                                onClick = onToggleMicroMotionOnly,
+                                leadingIcon = { Icon(Icons.Filled.TrendingUp, contentDescription = null) },
+                                label = { Text("Micro-Motion") },
+                                modifier = Modifier.testTag("micro_motion_filter_chip")
+                            )
+                        }
+                    }
                 }
             }
 
             items(displayedFrames, key = { it.frameIndex }) { frame ->
                 val isSelected = state.selectedFrame?.frameIndex == frame.frameIndex
+                val micro = frame.microMotion
+                val microMag = micro?.relativeMagnitudePx ?: micro?.primaryShift?.magnitudePx
                 Surface(
                     color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
                     else MaterialTheme.colorScheme.surface,
@@ -462,17 +528,31 @@ fun ResultsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (micro != null && microMag != null) {
+                                Text(
+                                    text = buildString {
+                                        append(if (micro.regionMode == AnalysisRegionMode.DUAL_JOINT_ROI) "Joint slip: " else "Shift: ")
+                                        append(String.format(java.util.Locale.US, "%.2f px", microMag))
+                                        if (micro.microMovementDetected) append(" • MICRO-MOTION")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (micro.microMovementDetected) MaterialTheme.colorScheme.secondary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         Surface(
-                            color = if (frame.changedPixels > 0) MaterialTheme.colorScheme.secondaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant,
+                            color = if (frame.changedPixels > 0 || micro?.microMovementDetected == true) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else MaterialTheme.colorScheme.surfaceVariant,
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
                                 text = FormatUtils.formatPercentage(frame.changedPercentage),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (frame.changedPixels > 0) MaterialTheme.colorScheme.onSecondaryContainer
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (frame.changedPixels > 0 || micro?.microMovementDetected == true) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
@@ -574,5 +654,115 @@ private fun ExportActionRow(
         Spacer(Modifier.width(10.dp))
         Text(label, modifier = Modifier.weight(1f))
         Icon(Icons.Filled.Download, contentDescription = null)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MicroMotionTelemetryCard(
+    micro: MicroMotionStats,
+    thresholdPx: Float,
+    peakTimestampMs: Long?,
+    peakMicroPx: Float,
+    onJumpToPeakMicro: (() -> Unit)?
+) {
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (micro.regionMode == AnalysisRegionMode.DUAL_JOINT_ROI) {
+                        "BUTT-JOINT MICRO-MOVEMENT (A vs B)"
+                    } else {
+                        "SUB-PIXEL MICRO-MOTION"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Surface(
+                    color = if (micro.microMovementDetected) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        SuccessGreen.copy(alpha = 0.16f)
+                    },
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = if (micro.microMovementDetected) "MOVEMENT DETECTED" else "STABLE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (micro.microMovementDetected) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else SuccessGreen,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                StatPill(
+                    label = "Zone A Shift",
+                    value = String.format(
+                        java.util.Locale.US,
+                        "dx %.2f, dy %.2f (%.2f px)",
+                        micro.primaryShift.dx,
+                        micro.primaryShift.dy,
+                        micro.primaryShift.magnitudePx
+                    )
+                )
+                if (micro.secondaryShift != null) {
+                    StatPill(
+                        label = "Zone B Shift",
+                        value = String.format(
+                            java.util.Locale.US,
+                            "dx %.2f, dy %.2f (%.2f px)",
+                            micro.secondaryShift.dx,
+                            micro.secondaryShift.dy,
+                            micro.secondaryShift.magnitudePx
+                        )
+                    )
+                }
+                if (micro.relativeMagnitudePx != null) {
+                    StatPill(
+                        label = "Relative Joint Slip (B - A)",
+                        value = String.format(
+                            java.util.Locale.US,
+                            "dx %.2f, dy %.2f (%.2f px)",
+                            micro.relativeShiftDx ?: 0f,
+                            micro.relativeShiftDy ?: 0f,
+                            micro.relativeMagnitudePx
+                        )
+                    )
+                }
+                StatPill(
+                    label = "Alert Threshold",
+                    value = String.format(java.util.Locale.US, "%.2f px", thresholdPx)
+                )
+            }
+
+            if (onJumpToPeakMicro != null && peakTimestampMs != null) {
+                AssistChip(
+                    onClick = onJumpToPeakMicro,
+                    leadingIcon = { Icon(Icons.Filled.TrendingUp, contentDescription = null) },
+                    label = {
+                        Text(
+                            "Peak Micro-Motion ${String.format(java.util.Locale.US, "%.2f px", peakMicroPx)} @ ${FormatUtils.formatTimestampMs(peakTimestampMs)}"
+                        )
+                    },
+                    modifier = Modifier.testTag("jump_peak_micro_motion_chip")
+                )
+            }
+        }
     }
 }

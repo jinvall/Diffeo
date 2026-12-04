@@ -1,6 +1,7 @@
 package com.example.processing
 
 import android.graphics.Bitmap
+import com.example.domain.model.PixelBounds
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -65,6 +66,9 @@ data class PixelDiffResult(
  * Implements:
  *   D(x, y) = max(|R1 - R2|, |G1 - G2|, |B1 - B2|)
  *   Changed iff D(x, y) > threshold
+ *
+ * Supports optional region-of-interest (ROI) masking so statistics and masks can be scoped
+ * to one or two user-selected inspection regions (such as a butt joint).
  */
 object PixelDiffEngine {
 
@@ -72,6 +76,7 @@ object PixelDiffEngine {
         reference: PixelBuffer,
         comparison: PixelBuffer,
         threshold: Int,
+        activeRegions: List<PixelBounds>? = null,
         reuseRawDiff: ByteArray? = null,
         reuseBinaryMask: ByteArray? = null
     ): PixelDiffResult {
@@ -79,6 +84,8 @@ object PixelDiffEngine {
             "Buffers must share dimensions (${reference.width}x${reference.height} vs ${comparison.width}x${comparison.height})"
         }
         val clampedThreshold = threshold.coerceIn(0, 255)
+        val w = reference.width
+        val h = reference.height
         val total = reference.totalPixels
         val refPixels = reference.pixels
         val compPixels = comparison.pixels
@@ -97,46 +104,83 @@ object PixelDiffEngine {
         var changedCount = 0
         var sumDiff = 0L
         var maxDiff = 0
+        var evaluatedPixels = 0
 
-        for (i in 0 until total) {
-            val p1 = refPixels[i]
-            val p2 = compPixels[i]
+        if (activeRegions.isNullOrEmpty()) {
+            evaluatedPixels = total
+            for (i in 0 until total) {
+                val p1 = refPixels[i]
+                val p2 = compPixels[i]
 
-            val r1 = (p1 ushr 16) and 0xFF
-            val g1 = (p1 ushr 8) and 0xFF
-            val b1 = p1 and 0xFF
+                val r1 = (p1 ushr 16) and 0xFF
+                val g1 = (p1 ushr 8) and 0xFF
+                val b1 = p1 and 0xFF
 
-            val r2 = (p2 ushr 16) and 0xFF
-            val g2 = (p2 ushr 8) and 0xFF
-            val b2 = p2 and 0xFF
+                val r2 = (p2 ushr 16) and 0xFF
+                val g2 = (p2 ushr 8) and 0xFF
+                val b2 = p2 and 0xFF
 
-            val dR = abs(r1 - r2)
-            val dG = abs(g1 - g2)
-            val dB = abs(b1 - b2)
-            val d = max(dR, max(dG, dB))
+                val d = max(abs(r1 - r2), max(abs(g1 - g2), abs(b1 - b2)))
+                rawDiff[i] = d.toByte()
+                sumDiff += d
+                if (d > maxDiff) maxDiff = d
 
-            rawDiff[i] = d.toByte()
-            sumDiff += d
-            if (d > maxDiff) maxDiff = d
+                if (d > clampedThreshold) {
+                    mask[i] = 1
+                    changedCount++
+                } else {
+                    mask[i] = 0
+                }
+            }
+        } else {
+            rawDiff.fill(0)
+            mask.fill(0)
+            for (y in 0 until h) {
+                val row = y * w
+                for (x in 0 until w) {
+                    var inside = false
+                    for (r in activeRegions) {
+                        if (r.contains(x, y)) {
+                            inside = true
+                            break
+                        }
+                    }
+                    if (!inside) continue
 
-            if (d > clampedThreshold) {
-                mask[i] = 1
-                changedCount++
-            } else {
-                mask[i] = 0
+                    val i = row + x
+                    evaluatedPixels++
+                    val p1 = refPixels[i]
+                    val p2 = compPixels[i]
+
+                    val d = max(
+                        abs(((p1 ushr 16) and 0xFF) - ((p2 ushr 16) and 0xFF)),
+                        max(
+                            abs(((p1 ushr 8) and 0xFF) - ((p2 ushr 8) and 0xFF)),
+                            abs((p1 and 0xFF) - (p2 and 0xFF))
+                        )
+                    )
+                    rawDiff[i] = d.toByte()
+                    sumDiff += d
+                    if (d > maxDiff) maxDiff = d
+                    if (d > clampedThreshold) {
+                        mask[i] = 1
+                        changedCount++
+                    }
+                }
             }
         }
 
-        val pct = if (total > 0) (changedCount.toDouble() / total.toDouble()) * 100.0 else 0.0
-        val avg = if (total > 0) sumDiff.toDouble() / total.toDouble() else 0.0
+        val denom = evaluatedPixels.coerceAtLeast(1)
+        val pct = (changedCount.toDouble() / denom.toDouble()) * 100.0
+        val avg = sumDiff.toDouble() / denom.toDouble()
 
         return PixelDiffResult(
-            width = reference.width,
-            height = reference.height,
+            width = w,
+            height = h,
             rawDiffValues = rawDiff,
             binaryMask = mask,
             changedPixels = changedCount,
-            totalPixels = total,
+            totalPixels = evaluatedPixels,
             changedPercentage = pct,
             averageDifference = avg,
             maxDifference = maxDiff
@@ -145,10 +189,12 @@ object PixelDiffEngine {
 
     fun renderAbsoluteDiffPixels(
         rawDiffValues: ByteArray,
+        gainMultiplier: Int = 1,
         outPixels: IntArray = IntArray(rawDiffValues.size)
     ): IntArray {
+        val gain = gainMultiplier.coerceIn(1, 16)
         for (i in rawDiffValues.indices) {
-            val d = rawDiffValues[i].toInt() and 0xFF
+            val d = ((rawDiffValues[i].toInt() and 0xFF) * gain).coerceIn(0, 255)
             outPixels[i] = (0xFF shl 24) or (d shl 16) or (d shl 8) or d
         }
         return outPixels
@@ -168,8 +214,10 @@ object PixelDiffEngine {
         comparisonPixels: IntArray,
         rawDiffValues: ByteArray,
         binaryMask: ByteArray,
+        gainMultiplier: Int = 1,
         outPixels: IntArray = IntArray(comparisonPixels.size)
     ): IntArray {
+        val gain = gainMultiplier.coerceIn(1, 16)
         for (i in comparisonPixels.indices) {
             val base = comparisonPixels[i]
             val r = (base ushr 16) and 0xFF
@@ -177,21 +225,19 @@ object PixelDiffEngine {
             val b = base and 0xFF
 
             if (binaryMask[i].toInt() == 0) {
-                // Slightly dim unchanged background pixels so changed regions pop clearly
                 val dr = (r * 0.55f).roundToInt()
                 val dg = (g * 0.55f).roundToInt()
                 val db = (b * 0.55f).roundToInt()
                 outPixels[i] = (0xFF shl 24) or (dr shl 16) or (dg shl 8) or db
             } else {
-                val d = rawDiffValues[i].toInt() and 0xFF
+                val d = ((rawDiffValues[i].toInt() and 0xFF) * gain).coerceIn(0, 255)
                 val norm = (d / 255f).coerceIn(0f, 1f)
-                // Heat ramp: Cyan (#00E5FF) -> Amber (#FFB300) -> Coral Magenta (#FF1744)
                 val hr: Int
                 val hg: Int
                 val hb: Int
                 if (norm < 0.5f) {
                     val t = norm * 2f
-                    hr = (0 + (255 - 0) * t).roundToInt()
+                    hr = (0 + 255 * t).roundToInt()
                     hg = (229 + (179 - 229) * t).roundToInt()
                     hb = (255 + (0 - 255) * t).roundToInt()
                 } else {
@@ -209,5 +255,48 @@ object PixelDiffEngine {
             }
         }
         return outPixels
+    }
+
+    /**
+     * Draws clean 2-pixel border outlines for Zone A (Cyan) and optional Zone B (Amber/Coral)
+     * directly onto an ARGB pixel buffer for visual inspection and exported images.
+     */
+    fun drawRoiBorders(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        primaryRoi: PixelBounds?,
+        secondaryRoi: PixelBounds? = null
+    ) {
+        primaryRoi?.let { drawRectOutline(pixels, width, height, it, 0xFF22D3EE.toInt()) }
+        secondaryRoi?.let { drawRectOutline(pixels, width, height, it, 0xFFFBBF24.toInt()) }
+    }
+
+    private fun drawRectOutline(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        rect: PixelBounds,
+        color: Int
+    ) {
+        val x0 = rect.left.coerceIn(0, w - 1)
+        val x1 = (rect.right - 1).coerceIn(x0, w - 1)
+        val y0 = rect.top.coerceIn(0, h - 1)
+        val y1 = (rect.bottom - 1).coerceIn(y0, h - 1)
+
+        for (t in 0..1) {
+            val topY = (y0 + t).coerceAtMost(y1)
+            val botY = (y1 - t).coerceAtLeast(y0)
+            for (x in x0..x1) {
+                pixels[topY * w + x] = color
+                pixels[botY * w + x] = color
+            }
+            val leftX = (x0 + t).coerceAtMost(x1)
+            val rightX = (x1 - t).coerceAtLeast(x0)
+            for (y in y0..y1) {
+                pixels[y * w + leftX] = color
+                pixels[y * w + rightX] = color
+            }
+        }
     }
 }

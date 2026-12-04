@@ -47,6 +47,7 @@ data class FrameResultEntity(
     val detectedRegionCount: Int,
     val detectedRegionsJson: String,
     val alignmentResultJson: String?,
+    val microMotionJson: String? = null,
     val hasSavedArtifacts: Boolean
 )
 

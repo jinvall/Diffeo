@@ -6,6 +6,7 @@ import com.example.data.AnalysisRepository
 import com.example.decoding.MediaCodecFrameDecoder
 import com.example.decoding.VideoDecodeException
 import com.example.domain.model.AnalysisProgress
+import com.example.domain.model.AnalysisRegionMode
 import com.example.domain.model.AnalysisStatus
 import com.example.domain.model.ComparisonSettings
 import com.example.domain.model.CumulativeChangeSummary
@@ -42,13 +43,18 @@ class VideoComparisonRunner(
 
         try {
             val existingRun = repository.getRunDetail(analysisId)
+            val effectiveMaxDim = if (settings.regionMode != AnalysisRegionMode.FULL_FRAME && settings.useNativeResolutionForRoi) {
+                maxOf(settings.maxAnalysisDimension, 1920)
+            } else {
+                settings.maxAnalysisDimension
+            }
             val (targetWidth, targetHeight) = if (existingRun != null && existingRun.analysisWidth > 0 && existingRun.analysisHeight > 0) {
                 existingRun.analysisWidth to existingRun.analysisHeight
             } else {
                 DimensionNormalizer.computeTargetDimensions(
                     referenceVideo.width,
                     referenceVideo.height,
-                    settings.maxAnalysisDimension
+                    effectiveMaxDim
                 )
             }
 
@@ -67,8 +73,9 @@ class VideoComparisonRunner(
                 }
 
             val pipeline = FrameComparisonPipeline(refBuffer, settings)
-            val cumulativeMap = artifactStorage.loadCumulativeMap(analysisDir)
-                ?: CumulativeChangeMap(refBuffer.width, refBuffer.height)
+            val evaluatedPixelCount = computeEvaluatedPixelCount(refBuffer.width, refBuffer.height, settings)
+            val cumulativeMap = artifactStorage.loadCumulativeMap(analysisDir, evaluatedPixelCount)
+                ?: CumulativeChangeMap(refBuffer.width, refBuffer.height, evaluatedPixelCount = evaluatedPixelCount)
 
             val existingFrames = existingRun?.frames ?: emptyList()
             val resumeStartMs = if (existingFrames.isNotEmpty()) {
@@ -79,6 +86,9 @@ class VideoComparisonRunner(
             var framesSkipped = existingRun?.summary?.framesSkipped ?: 0
             var peakTs = existingRun?.summary?.peakFrameTimestampMs ?: 0L
             var peakPct = existingRun?.summary?.peakFrameChangedPercentage ?: -1.0
+            var peakMicroTs = existingRun?.summary?.peakMicroMotionTimestampMs ?: 0L
+            var peakMicroPx = existingRun?.summary?.peakMicroMotionPx ?: 0f
+            var microMotionFrameCount = existingRun?.summary?.microMovementFrameCount ?: 0
             var lastAlignmentMsg: String? = existingFrames.lastOrNull()?.alignmentResult?.diagnosticMessage
 
             val estimatedTotalFrames = computeEstimatedTotalFrames(comparisonVideo, settings)
@@ -119,12 +129,24 @@ class VideoComparisonRunner(
                     )
                     cumulativeMap.accumulate(artifacts.diffResult.binaryMask, timestampMs)
 
+                    val frameMicroPx = artifacts.stats.microMotion?.let { mm ->
+                        mm.relativeMagnitudePx ?: mm.primaryShift.magnitudePx
+                    }
+                    if (artifacts.stats.microMotion?.microMovementDetected == true) {
+                        microMotionFrameCount++
+                    }
+                    if (frameMicroPx != null && frameMicroPx > peakMicroPx) {
+                        peakMicroPx = frameMicroPx
+                        peakMicroTs = timestampMs
+                    }
+
                     // Decide whether to persist a compressed comparison snapshot on disk:
-                    // Always store first frame, peak frames, and changed frames up to cap
+                    // Always store first frame, peak frames, micro-motion frames, and changed frames up to cap
                     var storedSnapshot = false
                     val isNotable = framesAnalyzed == 0 ||
                         artifacts.stats.changedPixels > 0 ||
-                        artifacts.stats.changedPercentage > peakPct
+                        artifacts.stats.changedPercentage > peakPct ||
+                        artifacts.stats.microMotion?.microMovementDetected == true
                     if (isNotable && savedSnapshotCount < maxSnapshotsToCache) {
                         artifactStorage.saveFrameComparisonSnapshot(
                             analysisDir = analysisDir,
@@ -159,6 +181,9 @@ class VideoComparisonRunner(
                             settings = settings,
                             peakTs = peakTs,
                             peakPct = peakPct.coerceAtLeast(0.0),
+                            peakMicroTs = peakMicroTs,
+                            peakMicroPx = peakMicroPx,
+                            microMotionFrameCount = microMotionFrameCount,
                             startWallMs = startWallMs,
                             lastTsMs = timestampMs
                         )
@@ -184,6 +209,7 @@ class VideoComparisonRunner(
                         framesSkipped = framesSkipped,
                         cumulativeChangedPixels = cumulativeMap.cumulativeChangedPixels,
                         cumulativeChangedPercentage = cumulativeMap.cumulativePercentage,
+                        latestMicroMotionPx = frameMicroPx,
                         lastAlignmentMessage = lastAlignmentMsg
                     )
                     AnalysisControlBus.publishProgress(progress)
@@ -204,7 +230,7 @@ class VideoComparisonRunner(
                 sensitivity = settings.regionSensitivity
             )
             val summary = CumulativeChangeSummary(
-                totalPixels = cumulativeMap.totalPixels,
+                totalPixels = cumulativeMap.denominatorPixels,
                 cumulativeChangedPixels = cumulativeMap.cumulativeChangedPixels,
                 cumulativePercentage = cumulativeMap.cumulativePercentage,
                 framesAnalyzed = framesAnalyzed,
@@ -212,6 +238,9 @@ class VideoComparisonRunner(
                 isExhaustive = settings.scanEveryFrame,
                 peakFrameTimestampMs = peakTs,
                 peakFrameChangedPercentage = peakPct.coerceAtLeast(0.0),
+                peakMicroMotionTimestampMs = peakMicroTs,
+                peakMicroMotionPx = peakMicroPx,
+                microMovementFrameCount = microMotionFrameCount,
                 cumulativeRegionCount = cumulativeRegions.size,
                 cumulativeRegions = cumulativeRegions,
                 processingDurationMs = System.currentTimeMillis() - startWallMs
@@ -221,7 +250,8 @@ class VideoComparisonRunner(
                 analysisDir = analysisDir,
                 map = cumulativeMap,
                 referencePixels = refBuffer.pixels,
-                maxTimestampMs = lastTs.coerceAtLeast(1L)
+                maxTimestampMs = lastTs.coerceAtLeast(1L),
+                settings = settings
             )
             repository.updateRunStatus(
                 analysisId = analysisId,
@@ -244,6 +274,7 @@ class VideoComparisonRunner(
                     framesSkipped = framesSkipped,
                     cumulativeChangedPixels = cumulativeMap.cumulativeChangedPixels,
                     cumulativeChangedPercentage = cumulativeMap.cumulativePercentage,
+                    latestMicroMotionPx = peakMicroPx,
                     lastAlignmentMessage = lastAlignmentMsg
                 )
             )
@@ -276,6 +307,9 @@ class VideoComparisonRunner(
         settings: ComparisonSettings,
         peakTs: Long,
         peakPct: Double,
+        peakMicroTs: Long,
+        peakMicroPx: Float,
+        microMotionFrameCount: Int,
         startWallMs: Long,
         lastTsMs: Long
     ) {
@@ -283,10 +317,11 @@ class VideoComparisonRunner(
             analysisDir = analysisDir,
             map = cumulativeMap,
             referencePixels = refBuffer.pixels,
-            maxTimestampMs = lastTsMs.coerceAtLeast(1L)
+            maxTimestampMs = lastTsMs.coerceAtLeast(1L),
+            settings = settings
         )
         val summary = CumulativeChangeSummary(
-            totalPixels = cumulativeMap.totalPixels,
+            totalPixels = cumulativeMap.denominatorPixels,
             cumulativeChangedPixels = cumulativeMap.cumulativeChangedPixels,
             cumulativePercentage = cumulativeMap.cumulativePercentage,
             framesAnalyzed = framesAnalyzed,
@@ -294,6 +329,9 @@ class VideoComparisonRunner(
             isExhaustive = settings.scanEveryFrame,
             peakFrameTimestampMs = peakTs,
             peakFrameChangedPercentage = peakPct,
+            peakMicroMotionTimestampMs = peakMicroTs,
+            peakMicroMotionPx = peakMicroPx,
+            microMovementFrameCount = microMotionFrameCount,
             cumulativeRegionCount = 0,
             processingDurationMs = System.currentTimeMillis() - startWallMs
         )
@@ -307,11 +345,12 @@ class VideoComparisonRunner(
         errorMessage: String?
     ) {
         val run = repository.getRunDetail(analysisId)
-        val map = artifactStorage.loadCumulativeMap(analysisDir)
+        val evalPx = run?.let { computeEvaluatedPixelCount(it.analysisWidth, it.analysisHeight, it.settings) } ?: 1
+        val map = artifactStorage.loadCumulativeMap(analysisDir, evalPx)
         val ref = artifactStorage.loadReferenceBuffer(analysisDir)
         if (map != null && ref != null) {
             val lastTs = run?.frames?.lastOrNull()?.timestampMs ?: 1L
-            artifactStorage.saveCumulativeMap(analysisDir, map, ref.pixels, lastTs)
+            artifactStorage.saveCumulativeMap(analysisDir, map, ref.pixels, lastTs, run?.settings)
         }
         val currentSummary = run?.summary?.copy(
             cumulativeChangedPixels = map?.cumulativeChangedPixels ?: run.summary.cumulativeChangedPixels,
@@ -330,6 +369,18 @@ class VideoComparisonRunner(
                 errorMessage = errorMessage
             )
         )
+    }
+
+    private fun computeEvaluatedPixelCount(w: Int, h: Int, settings: ComparisonSettings): Int {
+        if (w <= 0 || h <= 0) return 1
+        return when (settings.regionMode) {
+            AnalysisRegionMode.FULL_FRAME -> w * h
+            AnalysisRegionMode.SINGLE_ROI -> settings.primaryRoi.toPixelBounds(w, h).pixelCount
+            AnalysisRegionMode.DUAL_JOINT_ROI -> (
+                settings.primaryRoi.toPixelBounds(w, h).pixelCount +
+                    settings.secondaryRoi.toPixelBounds(w, h).pixelCount
+                ).coerceAtMost(w * h)
+        }
     }
 
     private fun computeEstimatedTotalFrames(

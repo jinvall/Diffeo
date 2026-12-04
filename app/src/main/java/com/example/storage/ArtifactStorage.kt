@@ -3,8 +3,11 @@ package com.example.storage
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.example.domain.model.AnalysisRegionMode
+import com.example.domain.model.ComparisonSettings
 import com.example.processing.CumulativeChangeMap
 import com.example.processing.PixelBuffer
+import com.example.processing.PixelDiffEngine
 import java.io.File
 import java.io.FileOutputStream
 
@@ -46,7 +49,8 @@ class ArtifactStorage(private val context: Context) {
         analysisDir: File,
         map: CumulativeChangeMap,
         referencePixels: IntArray,
-        maxTimestampMs: Long
+        maxTimestampMs: Long,
+        settings: ComparisonSettings? = null
     ) {
         val binFile = File(analysisDir, "cumulative_map.bin")
         binFile.writeBytes(map.toCompressedBytes())
@@ -55,19 +59,44 @@ class ArtifactStorage(private val context: Context) {
         savePng(File(analysisDir, "cumulative_mask.png"), maskBmp)
         maskBmp.recycle()
 
+        val overlayPixels = map.renderCumulativeOverlayPixels(referencePixels, maxTimestampMs)
+        if (settings != null && settings.regionMode != AnalysisRegionMode.FULL_FRAME) {
+            PixelDiffEngine.drawRoiBorders(
+                pixels = overlayPixels,
+                width = map.width,
+                height = map.height,
+                primaryRoi = settings.primaryRoi.toPixelBounds(map.width, map.height),
+                secondaryRoi = if (settings.regionMode == AnalysisRegionMode.DUAL_JOINT_ROI) {
+                    settings.secondaryRoi.toPixelBounds(map.width, map.height)
+                } else null
+            )
+        }
         val overlayBmp = PixelBuffer(
             map.width,
             map.height,
-            map.renderCumulativeOverlayPixels(referencePixels, maxTimestampMs)
+            overlayPixels
         ).toBitmap()
         savePng(File(analysisDir, "cumulative_overlay.png"), overlayBmp)
         overlayBmp.recycle()
     }
 
-    fun loadCumulativeMap(analysisDir: File): CumulativeChangeMap? {
+    fun loadCumulativeMap(analysisDir: File, evaluatedPixelCount: Int = -1): CumulativeChangeMap? {
         val binFile = File(analysisDir, "cumulative_map.bin")
         if (!binFile.exists()) return null
-        return runCatching { CumulativeChangeMap.fromCompressedBytes(binFile.readBytes()) }.getOrNull()
+        return runCatching {
+            val loaded = CumulativeChangeMap.fromCompressedBytes(binFile.readBytes())
+            if (evaluatedPixelCount > 0) {
+                CumulativeChangeMap(
+                    loaded.width,
+                    loaded.height,
+                    loaded.cumulativeMask,
+                    loaded.firstDetectionTimestampMs,
+                    evaluatedPixelCount
+                )
+            } else {
+                loaded
+            }
+        }.getOrNull()
     }
 
     fun loadCumulativeOverlayBitmap(analysisDir: File): Bitmap? {

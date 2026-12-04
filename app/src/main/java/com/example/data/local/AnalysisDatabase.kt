@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [AnalysisRunEntity::class, FrameResultEntity::class, ExportRecordEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AnalysisDatabase : RoomDatabase() {
@@ -23,7 +23,9 @@ abstract class AnalysisDatabase : RoomDatabase() {
                     context.applicationContext,
                     AnalysisDatabase::class.java,
                     "video_pixel_diff.db"
-                ).build().also { INSTANCE = it }
+                ).fallbackToDestructiveMigration(true)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

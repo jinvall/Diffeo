@@ -18,14 +18,16 @@ class CumulativeChangeMap(
     val width: Int,
     val height: Int,
     val cumulativeMask: ByteArray = ByteArray(width * height),
-    val firstDetectionTimestampMs: LongArray = LongArray(width * height) { -1L }
+    val firstDetectionTimestampMs: LongArray = LongArray(width * height) { -1L },
+    evaluatedPixelCount: Int = width * height
 ) {
     val totalPixels: Int = width * height
+    val denominatorPixels: Int = evaluatedPixelCount.coerceIn(1, totalPixels)
     var cumulativeChangedPixels: Int = cumulativeMask.count { it.toInt() != 0 }
         private set
 
     val cumulativePercentage: Double
-        get() = if (totalPixels > 0) (cumulativeChangedPixels.toDouble() / totalPixels.toDouble()) * 100.0 else 0.0
+        get() = ((cumulativeChangedPixels.toDouble() / denominatorPixels.toDouble()) * 100.0).coerceAtMost(100.0)
 
     fun accumulate(frameBinaryMask: ByteArray, timestampMs: Long) {
         require(frameBinaryMask.size == totalPixels) {

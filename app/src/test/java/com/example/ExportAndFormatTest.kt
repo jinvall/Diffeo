@@ -1,10 +1,13 @@
 package com.example
 
+import com.example.domain.model.AnalysisRegionMode
 import com.example.domain.model.AnalysisRunDetail
 import com.example.domain.model.AnalysisStatus
 import com.example.domain.model.ComparisonSettings
 import com.example.domain.model.CumulativeChangeSummary
 import com.example.domain.model.FrameDiffStats
+import com.example.domain.model.MicroMotionStats
+import com.example.domain.model.SubPixelShift
 import com.example.domain.model.VideoMetadata
 import com.example.reporting.ExportEngine
 import com.example.storage.ArtifactStorage
@@ -34,7 +37,7 @@ class ExportAndFormatTest {
     }
 
     @Test
-    fun `csv json and html export builders include required metadata and frame stats`() {
+    fun `csv json and html export builders include required metadata micro-motion and frame stats`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val engine = ExportEngine(context, ArtifactStorage(context))
 
@@ -70,7 +73,13 @@ class ExportAndFormatTest {
             referenceTimestampMs = 1250L,
             analysisWidth = 640,
             analysisHeight = 360,
-            settings = ComparisonSettings(threshold = 30, scanEveryFrame = false, samplingIntervalMs = 500L),
+            settings = ComparisonSettings(
+                threshold = 30,
+                scanEveryFrame = false,
+                samplingIntervalMs = 500L,
+                regionMode = AnalysisRegionMode.DUAL_JOINT_ROI,
+                microMotionThresholdPx = 0.25f
+            ),
             summary = CumulativeChangeSummary(
                 totalPixels = 640 * 360,
                 cumulativeChangedPixels = 1200,
@@ -80,6 +89,9 @@ class ExportAndFormatTest {
                 isExhaustive = false,
                 peakFrameTimestampMs = 2000L,
                 peakFrameChangedPercentage = 0.45,
+                peakMicroMotionTimestampMs = 2000L,
+                peakMicroMotionPx = 0.42f,
+                microMovementFrameCount = 1,
                 cumulativeRegionCount = 1
             ),
             frames = listOf(
@@ -101,7 +113,16 @@ class ExportAndFormatTest {
                     changedPercentage = 0.45,
                     averageDifference = 3.2,
                     maxDifference = 190,
-                    detectedRegionCount = 2
+                    detectedRegionCount = 2,
+                    microMotion = MicroMotionStats(
+                        regionMode = AnalysisRegionMode.DUAL_JOINT_ROI,
+                        primaryShift = SubPixelShift(0.10f, 0.05f, 0.11f, 0.96f, true),
+                        secondaryShift = SubPixelShift(0.52f, 0.05f, 0.52f, 0.95f, true),
+                        relativeShiftDx = 0.42f,
+                        relativeShiftDy = 0.00f,
+                        relativeMagnitudePx = 0.42f,
+                        microMovementDetected = true
+                    )
                 )
             ),
             artifactDirectoryPath = ""
@@ -111,14 +132,18 @@ class ExportAndFormatTest {
         assertTrue(csv.contains("# Reference Video,ref_cam.mp4"))
         assertTrue(csv.contains("# Comparison Video,comp_cam.mp4"))
         assertTrue(csv.contains("# Threshold,30"))
+        assertTrue(csv.contains("# Region Mode,Joint (A vs B)"))
+        assertTrue(csv.contains("relative_joint_mag_px,micro_movement_detected"))
         assertTrue(csv.contains("# Frames Analyzed,2"))
         assertTrue(csv.contains("# Frames Skipped,10"))
         assertTrue(csv.contains("15,2000,"))
+        assertTrue(csv.contains("0.420,true"))
 
         val jsonStr = engine.buildJsonContent(run)
         assertTrue(jsonStr.contains("\"analysisName\": \"Camera Gate Test\""))
         assertTrue(jsonStr.contains("\"threshold\": 30"))
         assertTrue(jsonStr.contains("\"cumulativeChangedPixels\": 1200"))
+        assertTrue(jsonStr.contains("\"relativeMagnitudePx\": 0.42"))
 
         val htmlStr = engine.buildHtmlReport(run)
         assertTrue(htmlStr.contains("<!DOCTYPE html>"))
@@ -126,5 +151,7 @@ class ExportAndFormatTest {
         assertTrue(htmlStr.contains("ref_cam.mp4"))
         assertTrue(htmlStr.contains("comp_cam.mp4"))
         assertTrue(htmlStr.contains("00:02.000"))
+        assertTrue(htmlStr.contains("Peak Micro-Motion: 0.42 px"))
+        assertTrue(htmlStr.contains("Micro-Motion (px)"))
     }
 }

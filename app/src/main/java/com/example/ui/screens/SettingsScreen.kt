@@ -211,6 +211,64 @@ fun SettingsScreen(
                 }
             }
 
+            // Micro-Movement & ROI Precision
+            item {
+                SettingCard(
+                    title = "Micro-Movement & ROI Precision",
+                    explanation = "Tracks sub-pixel displacement within selected regions or across two sides of a butt joint (Zone A vs Zone B) to isolate piece-to-piece movement from camera shake."
+                ) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        com.example.domain.model.AnalysisRegionMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = settings.regionMode == mode,
+                                onClick = { onUpdateSettings { it.copy(regionMode = mode) } },
+                                label = { Text(mode.label) },
+                                modifier = Modifier.testTag("settings_roi_mode_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Sub-Pixel Micro-Motion Tracking", style = MaterialTheme.typography.titleSmall)
+                        Switch(
+                            checked = settings.enableSubPixelTracking,
+                            onCheckedChange = { checked -> onUpdateSettings { it.copy(enableSubPixelTracking = checked) } },
+                            modifier = Modifier.testTag("settings_subpixel_switch")
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Micro-Movement Alert Threshold: ${String.format(java.util.Locale.US, "%.2f px", settings.microMotionThresholdPx)}",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Slider(
+                        value = settings.microMotionThresholdPx,
+                        onValueChange = { v ->
+                            val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.05f, 2.00f)
+                            onUpdateSettings { it.copy(microMotionThresholdPx = snapped) }
+                        },
+                        valueRange = 0.05f..2.00f,
+                        modifier = Modifier.testTag("settings_micro_motion_threshold_slider")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Native Resolution for ROI (up to 1920p)", style = MaterialTheme.typography.titleSmall)
+                        Switch(
+                            checked = settings.useNativeResolutionForRoi,
+                            onCheckedChange = { checked -> onUpdateSettings { it.copy(useNativeResolutionForRoi = checked) } },
+                            modifier = Modifier.testTag("settings_native_roi_res_switch")
+                        )
+                    }
+                }
+            }
+
             // Background execution transparency note
             item {
                 Surface(

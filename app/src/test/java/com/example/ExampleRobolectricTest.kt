@@ -18,9 +18,12 @@ import com.example.data.local.AnalysisDatabase
 import com.example.decoding.MediaCodecFrameDecoder
 import com.example.decoding.VideoDecodeException
 import com.example.decoding.VideoMetadataExtractor
+import com.example.domain.model.AnalysisRegionMode
 import com.example.domain.model.AnalysisStatus
 import com.example.domain.model.ComparisonSettings
 import com.example.domain.model.FrameDiffStats
+import com.example.domain.model.MicroMotionStats
+import com.example.domain.model.SubPixelShift
 import com.example.domain.model.VideoMetadata
 import com.example.storage.ArtifactStorage
 import com.example.workers.AnalysisControlBus
@@ -56,6 +59,13 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("select_reference_video_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("select_comparison_video_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("workspace_list")
+            .performScrollToNode(hasTestTag("roi_mode_dual_joint_roi"))
+        composeTestRule.onNodeWithTag("roi_mode_dual_joint_roi").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("workspace_list")
+            .performScrollToNode(hasTestTag("micro_motion_threshold_slider"))
+        composeTestRule.onNodeWithTag("micro_motion_threshold_slider").assertIsDisplayed()
         composeTestRule.onNodeWithTag("workspace_list")
             .performScrollToNode(hasTestTag("start_comparison_button"))
         composeTestRule.onNodeWithTag("start_comparison_button").assertIsDisplayed()
@@ -138,7 +148,16 @@ class ExampleRobolectricTest {
                     changedPercentage = 0.015,
                     averageDifference = 0.2,
                     maxDifference = 40,
-                    detectedRegionCount = 1
+                    detectedRegionCount = 1,
+                    microMotion = MicroMotionStats(
+                        regionMode = AnalysisRegionMode.DUAL_JOINT_ROI,
+                        primaryShift = SubPixelShift(0.05f, 0.02f, 0.05f, 0.98f, true),
+                        secondaryShift = SubPixelShift(0.35f, 0.02f, 0.35f, 0.97f, true),
+                        relativeShiftDx = 0.30f,
+                        relativeShiftDy = 0.00f,
+                        relativeMagnitudePx = 0.30f,
+                        microMovementDetected = true
+                    )
                 )
             )
         )
@@ -146,6 +165,8 @@ class ExampleRobolectricTest {
         assertNotNull(loaded)
         assertEquals(1, loaded!!.frames.size)
         assertEquals(12, loaded.frames[0].changedPixels)
+        assertEquals(true, loaded.frames[0].microMotion?.microMovementDetected)
+        assertEquals(0.30f, loaded.frames[0].microMotion?.relativeMagnitudePx ?: 0f, 1e-4f)
 
         // Worker with missing analysisId fails gracefully
         val badWorker = TestListenableWorkerBuilder<VideoComparisonWorker>(context)

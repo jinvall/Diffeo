@@ -49,6 +49,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,11 +84,14 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.domain.model.AnalysisProgress
+import com.example.domain.model.AnalysisRegionMode
 import com.example.domain.model.AnalysisStatus
 import com.example.domain.model.ComparisonSettings
+import com.example.domain.model.NormalizedRect
 import com.example.domain.model.VideoMetadata
 import com.example.ui.WorkspaceUiState
 import com.example.ui.components.ReferenceVideoPreview
+import com.example.ui.components.RoiSelectorOverlay
 import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.SuccessGreen
 import com.example.utils.FormatUtils
@@ -532,6 +536,162 @@ fun WorkspaceScreen(
                 )
             }
 
+            // Step 3B: INSPECTION REGION & BUTT-JOINT MICRO-MOVEMENT
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "INSPECTION REGION & JOINT TRACKING",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Focus on a selected region or place Zone A and Zone B on opposite sides of a butt joint to detect sub-pixel slip independently of camera shake.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AnalysisRegionMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = settings.regionMode == mode,
+                                    onClick = { onUpdateSettings { it.copy(regionMode = mode) } },
+                                    label = { Text(mode.label) },
+                                    modifier = Modifier.testTag("roi_mode_${mode.name.lowercase()}")
+                                )
+                            }
+                        }
+
+                        if (settings.regionMode != AnalysisRegionMode.FULL_FRAME) {
+                            val roiPreviewBitmap = state.confirmedReferenceBitmap ?: state.currentPreviewBitmap
+                            if (roiPreviewBitmap != null) {
+                                RoiSelectorOverlay(
+                                    referenceBitmap = roiPreviewBitmap,
+                                    regionMode = settings.regionMode,
+                                    primaryRoi = settings.primaryRoi,
+                                    secondaryRoi = settings.secondaryRoi,
+                                    onUpdatePrimaryRoi = { rect ->
+                                        onUpdateSettings { it.copy(primaryRoi = rect) }
+                                    },
+                                    onUpdateSecondaryRoi = { rect ->
+                                        onUpdateSettings { it.copy(secondaryRoi = rect) }
+                                    },
+                                    onPresetVerticalJoint = {
+                                        onUpdateSettings {
+                                            it.copy(
+                                                primaryRoi = NormalizedRect(0.15f, 0.20f, 0.47f, 0.80f),
+                                                secondaryRoi = NormalizedRect(0.53f, 0.20f, 0.85f, 0.80f)
+                                            )
+                                        }
+                                    },
+                                    onPresetHorizontalJoint = {
+                                        onUpdateSettings {
+                                            it.copy(
+                                                primaryRoi = NormalizedRect(0.20f, 0.15f, 0.80f, 0.47f),
+                                                secondaryRoi = NormalizedRect(0.20f, 0.53f, 0.80f, 0.85f)
+                                            )
+                                        }
+                                    }
+                                )
+                            } else {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Select and preview a reference video above to position Zone A / Zone B directly on your frame.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Micro-Movement Alert Threshold",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                Text(
+                                    text = String.format(java.util.Locale.US, "%.2f px", settings.microMotionThresholdPx),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Slider(
+                                value = settings.microMotionThresholdPx,
+                                onValueChange = { v ->
+                                    val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.05f, 2.00f)
+                                    onUpdateSettings { it.copy(microMotionThresholdPx = snapped) }
+                                },
+                                valueRange = 0.05f..2.00f,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("micro_motion_threshold_slider")
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Sub-Pixel Micro-Motion Tracking", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Measures < 0.05 px displacement and relative B-vs-A joint slip.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = settings.enableSubPixelTracking,
+                                    onCheckedChange = { checked ->
+                                        onUpdateSettings { it.copy(enableSubPixelTracking = checked) }
+                                    },
+                                    modifier = Modifier.testTag("workspace_subpixel_switch")
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Native Resolution in ROI Mode", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Processes up to 1920p for crisp micro-movement sensitivity.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = settings.useNativeResolutionForRoi,
+                                    onCheckedChange = { checked ->
+                                        onUpdateSettings { it.copy(useNativeResolutionForRoi = checked) }
+                                    },
+                                    modifier = Modifier.testTag("workspace_native_res_roi_switch")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Step 4: THRESHOLD, ADVANCED SETTINGS & START COMPARISON
             item {
                 Card(
@@ -951,6 +1111,14 @@ fun ActiveProgressCard(
                 text = "Cumulative changed: ${FormatUtils.formatPixelCount(progress.cumulativeChangedPixels)} px (${FormatUtils.formatPercentage(progress.cumulativeChangedPercentage)})",
                 style = MaterialTheme.typography.bodySmall
             )
+
+            if (progress.latestMicroMotionPx != null) {
+                Text(
+                    text = "Latest micro-motion: ${String.format(java.util.Locale.US, "%.3f px", progress.latestMicroMotionPx)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+            }
 
             if (!progress.lastAlignmentMessage.isNullOrBlank()) {
                 Text(

@@ -1,7 +1,11 @@
 package com.example
 
 import com.example.alignment.ImageAligner
+import com.example.alignment.MicroMotionAnalyzer
+import com.example.domain.model.AnalysisRegionMode
 import com.example.domain.model.ComparisonSettings
+import com.example.domain.model.NormalizedRect
+import com.example.domain.model.PixelBounds
 import com.example.processing.CumulativeChangeMap
 import com.example.processing.DimensionNormalizer
 import com.example.processing.FrameComparisonPipeline
@@ -10,8 +14,13 @@ import com.example.processing.PixelDiffEngine
 import com.example.processing.RegionDetector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 class PixelDiffEngineTest {
 
@@ -21,6 +30,15 @@ class PixelDiffEngineTest {
     private fun solidBuffer(w: Int, h: Int, r: Int, g: Int, b: Int): PixelBuffer {
         val color = argb(r, g, b)
         return PixelBuffer(w, h, IntArray(w * h) { color })
+    }
+
+    private fun smoothTextureValue(x: Float, y: Float): Int {
+        // Band-limited smooth multi-frequency pattern ideal for continuous sub-pixel bilinear ZNCC
+        val v = 128.0 +
+            45.0 * sin(2.0 * PI * x / 17.0) * cos(2.0 * PI * y / 19.0) +
+            35.0 * cos(2.0 * PI * (x + y * 0.6) / 11.0) +
+            20.0 * sin(2.0 * PI * x / 7.3 + 0.5)
+        return v.toInt().coerceIn(0, 255)
     }
 
     @Test
@@ -89,9 +107,6 @@ class PixelDiffEngineTest {
 
         val result = PixelDiffEngine.compare(ref, comp, threshold = 25)
 
-        // Pixel 0: max(30, 5, 1) = 30
-        // Pixel 1: max(0, 30, 0) = 30
-        // Pixel 2: max(5, 5, 255) = 255
         assertEquals(30, result.rawDiffValues[0].toInt() and 0xFF)
         assertEquals(30, result.rawDiffValues[1].toInt() and 0xFF)
         assertEquals(255, result.rawDiffValues[2].toInt() and 0xFF)
@@ -103,7 +118,6 @@ class PixelDiffEngineTest {
     fun `resolution mismatches normalize comparison to reference without mutating reference`() {
         val ref = solidBuffer(20, 10, 80, 80, 80)
         val largeComp = solidBuffer(40, 20, 80, 80, 80)
-        // Paint a solid block in top-left quadrant of largeComp (0..19, 0..9)
         for (y in 0 until 10) {
             for (x in 0 until 20) {
                 largeComp.pixels[y * 40 + x] = argb(220, 80, 80)
@@ -116,7 +130,6 @@ class PixelDiffEngineTest {
 
         val diff = PixelDiffEngine.compare(ref, normalized, threshold = 25)
         assertTrue(diff.changedPixels in 35..65)
-        // Reference remains untouched
         assertTrue(ref.pixels.all { it == argb(80, 80, 80) })
     }
 
@@ -127,7 +140,7 @@ class PixelDiffEngineTest {
         maskFrame1[11] = 1
         maskFrame1[12] = 1
 
-        val maskFrame2 = ByteArray(100) // Pixel 11 & 12 reverted back to 0, pixel 55 changed
+        val maskFrame2 = ByteArray(100)
         maskFrame2[55] = 1
 
         map.accumulate(maskFrame1, timestampMs = 1000L)
@@ -146,11 +159,24 @@ class PixelDiffEngineTest {
     }
 
     @Test
+    fun `cumulative map evaluatedPixelCount scopes percentage to ROI area`() {
+        val map = CumulativeChangeMap(10, 10, evaluatedPixelCount = 25)
+        val mask = ByteArray(100)
+        mask[22] = 1
+        mask[23] = 1
+        mask[32] = 1
+        mask[33] = 1
+        mask[34] = 1 // 5 out of 25 ROI pixels = 20%
+        map.accumulate(mask, timestampMs = 500L)
+        assertEquals(5, map.cumulativeChangedPixels)
+        assertEquals(25, map.denominatorPixels)
+        assertEquals(20.0, map.cumulativePercentage, 1e-6)
+    }
+
+    @Test
     fun `region detector filters by minRegionSizePixels and respects bounds`() {
         val mask = ByteArray(20 * 20)
-        // 3x3 block = 9 pixels
         for (y in 2..4) for (x in 3..5) mask[y * 20 + x] = 1
-        // 1 isolated pixel
         mask[15 * 20 + 15] = 1
 
         val regions = RegionDetector(20, 20).detectRegions(
@@ -173,14 +199,13 @@ class PixelDiffEngineTest {
 
     @Test
     fun `image aligner corrects small camera shift and reports failure on flat image`() {
-        // Textured checkerboard/gradient image 80x80
         val w = 96
         val h = 96
         fun pattern(x: Int, y: Int): Int {
             val bg = ((x * 2 + y * 3) % 90) + 30
             val block1 = if (x in 24..44 && y in 20..50) 190 else bg
             val block2 = if (x in 52..76 && y in 40..72) 230 else block1
-            val diag = if (kotlin.math.abs(x - y) < 4) 245 else block2
+            val diag = if (abs(x - y) < 4) 245 else block2
             return argb(diag, (diag * 3 / 4).coerceIn(0, 255), (255 - diag).coerceIn(0, 255))
         }
         val refPx = IntArray(w * h) { idx -> pattern(idx % w, idx / w) }
@@ -205,7 +230,6 @@ class PixelDiffEngineTest {
         val diffWithoutAlign = PixelDiffEngine.compare(ref, comp, threshold = 10)
         assertTrue(diffAfterAlign.changedPixels < diffWithoutAlign.changedPixels)
 
-        // Flat untextured image should cleanly fail alignment
         val flatRef = solidBuffer(64, 64, 128, 128, 128)
         val flatComp = solidBuffer(64, 64, 135, 135, 135)
         val (_, failResult) = ImageAligner.alignComparisonToReference(flatRef, flatComp)
@@ -215,10 +239,106 @@ class PixelDiffEngineTest {
     }
 
     @Test
+    fun `roi scoped comparison ignores outside changes and reports ROI area`() {
+        val ref = solidBuffer(40, 40, 100, 100, 100)
+        val comp = solidBuffer(40, 40, 100, 100, 100)
+        // Change outside ROI (x=2, y=2)
+        comp.pixels[2 * 40 + 2] = argb(255, 0, 0)
+        // Change inside ROI (x=22, y=22) and (x=23, y=22)
+        comp.pixels[22 * 40 + 22] = argb(200, 100, 100)
+        comp.pixels[22 * 40 + 23] = argb(200, 100, 100)
+
+        val roi = PixelBounds(left = 20, top = 20, right = 30, bottom = 30) // 10x10 = 100 px
+        val result = PixelDiffEngine.compare(ref, comp, threshold = 25, activeRegions = listOf(roi))
+
+        assertEquals(100, result.totalPixels)
+        assertEquals(2, result.changedPixels)
+        assertEquals(2.0, result.changedPercentage, 1e-6)
+        assertEquals(0, result.binaryMask[2 * 40 + 2].toInt())
+        assertEquals(1, result.binaryMask[22 * 40 + 22].toInt())
+    }
+
+    @Test
+    fun `micro motion analyzer measures sub pixel displacement within 0_08 px`() {
+        val w = 96
+        val h = 96
+        val refPx = IntArray(w * h) { idx ->
+            val v = smoothTextureValue((idx % w).toFloat(), (idx / w).toFloat())
+            argb(v, v, v)
+        }
+        // Sample comparison so feature appears shifted in sample coordinates by (+0.35, -0.20)
+        val trueDx = 0.35f
+        val trueDy = -0.20f
+        val compPx = IntArray(w * h) { idx ->
+            val sx = (idx % w) - trueDx
+            val sy = (idx / w) - trueDy
+            val v = smoothTextureValue(sx, sy)
+            argb(v, v, v)
+        }
+
+        val roi = PixelBounds(left = 20, top = 20, right = 76, bottom = 76)
+        val shift = MicroMotionAnalyzer.measureSubPixelShift(
+            reference = PixelBuffer(w, h, refPx),
+            comparison = PixelBuffer(w, h, compPx),
+            roi = roi
+        )
+
+        assertTrue(shift.success)
+        assertEquals(trueDx, shift.dx, 0.08f)
+        assertEquals(trueDy, shift.dy, 0.08f)
+    }
+
+    @Test
+    fun `dual joint ROI isolates piece-to-piece slip from shared camera vibration`() {
+        val w = 120
+        val h = 80
+        val refPx = IntArray(w * h) { idx ->
+            val v = smoothTextureValue((idx % w).toFloat(), (idx / w).toFloat())
+            argb(v, v, v)
+        }
+        val ref = PixelBuffer(w, h, refPx)
+
+        val settings = ComparisonSettings(
+            regionMode = AnalysisRegionMode.DUAL_JOINT_ROI,
+            primaryRoi = NormalizedRect(0.10f, 0.20f, 0.45f, 0.80f),
+            secondaryRoi = NormalizedRect(0.55f, 0.20f, 0.90f, 0.80f),
+            enableSubPixelTracking = true,
+            microMotionThresholdPx = 0.25f
+        )
+
+        // Case 1: Both Zone A & Zone B experience identical camera vibration (+2.0f, -1.0f) -> zero joint slip
+        val shakeDx = 2.0f
+        val shakeDy = -1.0f
+        val vibratedPx = IntArray(w * h) { idx ->
+            val v = smoothTextureValue((idx % w) - shakeDx, (idx / w) - shakeDy)
+            argb(v, v, v)
+        }
+        val vibratedStats = MicroMotionAnalyzer.analyze(ref, PixelBuffer(w, h, vibratedPx), settings)
+        assertNotNull(vibratedStats)
+        assertFalse(vibratedStats!!.microMovementDetected)
+        assertNotNull(vibratedStats.relativeMagnitudePx)
+        assertTrue(vibratedStats.relativeMagnitudePx!! < 0.15f)
+
+        // Case 2: Same camera vibration (+2.0, -1.0), PLUS Piece B slips +0.45 px horizontally past Piece A
+        val jointSlipDx = 0.45f
+        val slippedPx = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            val dx = if (x >= w / 2) shakeDx + jointSlipDx else shakeDx
+            val v = smoothTextureValue(x - dx, y - shakeDy)
+            argb(v, v, v)
+        }
+        val slipStats = MicroMotionAnalyzer.analyze(ref, PixelBuffer(w, h, slippedPx), settings)
+        assertNotNull(slipStats)
+        assertTrue(slipStats!!.microMovementDetected)
+        assertEquals(jointSlipDx, slipStats.relativeShiftDx ?: 0f, 0.10f)
+        assertTrue((slipStats.relativeMagnitudePx ?: 0f) >= 0.35f)
+    }
+
+    @Test
     fun `pipeline integrates normalization and diff accurately`() {
         val ref = solidBuffer(40, 30, 100, 100, 100)
         val comp = solidBuffer(80, 60, 100, 100, 100)
-        // Paint a 10x10 square in comp
         for (y in 20 until 30) {
             for (x in 20 until 30) {
                 comp.pixels[y * 80 + x] = argb(200, 100, 100)

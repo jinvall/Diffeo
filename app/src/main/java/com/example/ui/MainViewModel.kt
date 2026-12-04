@@ -11,6 +11,7 @@ import com.example.data.SettingsDataStore
 import com.example.decoding.MediaCodecFrameDecoder
 import com.example.decoding.VideoMetadataExtractor
 import com.example.domain.model.AnalysisProgress
+import com.example.domain.model.AnalysisRegionMode
 import com.example.domain.model.AnalysisRunDetail
 import com.example.domain.model.AnalysisStatus
 import com.example.domain.model.ComparisonSettings
@@ -69,6 +70,8 @@ data class InspectorUiState(
     val selectedFrame: FrameDiffStats? = null,
     val viewMode: InspectionViewMode = InspectionViewMode.COLOR_OVERLAY,
     val showChangedFramesOnly: Boolean = false,
+    val showMicroMotionOnly: Boolean = false,
+    val diffGainMultiplier: Int = 1,
     val showCumulativeBinaryMask: Boolean = false,
     val referenceBitmap: Bitmap? = null,
     val comparisonBitmap: Bitmap? = null,
@@ -268,8 +271,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val name = state.analysisName.ifBlank { buildDefaultAnalysisName(ref.displayName, comp.displayName) }
 
         viewModelScope.launch {
+            val effectiveMaxDim = if (currentSettings.regionMode != AnalysisRegionMode.FULL_FRAME && currentSettings.useNativeResolutionForRoi) {
+                maxOf(currentSettings.maxAnalysisDimension, 1920)
+            } else {
+                currentSettings.maxAnalysisDimension
+            }
             val (targetW, targetH) = DimensionNormalizer.computeTargetDimensions(
-                ref.width, ref.height, currentSettings.maxAnalysisDimension
+                ref.width, ref.height, effectiveMaxDim
             )
             val analysisId = withContext(Dispatchers.IO) {
                 val id = repository.createInitialRun(
@@ -373,6 +381,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleChangedFramesFilter() {
         _inspector.update { it.copy(showChangedFramesOnly = !it.showChangedFramesOnly) }
+    }
+
+    fun toggleMicroMotionFilter() {
+        _inspector.update { it.copy(showMicroMotionOnly = !it.showMicroMotionOnly) }
+    }
+
+    fun setDiffGainMultiplier(gain: Int) {
+        val clamped = gain.coerceIn(1, 16)
+        _inspector.update { it.copy(diffGainMultiplier = clamped) }
+        val run = _inspector.value.runDetail ?: return
+        val frame = _inspector.value.selectedFrame ?: return
+        loadFrameVisualizations(run, frame)
     }
 
     fun toggleCumulativeBinaryMask() {
@@ -520,15 +540,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@withContext QuadBitmaps(null, null, null, null, notice)
                 }
 
+                val gain = _inspector.value.diffGainMultiplier
                 val pipeline = FrameComparisonPipeline(refBuffer, run.settings)
                 val processed = pipeline.processFrame(frame.frameIndex, frame.timestampMs, compBuffer)
-                val absPixels = PixelDiffEngine.renderAbsoluteDiffPixels(processed.diffResult.rawDiffValues)
+                val absPixels = PixelDiffEngine.renderAbsoluteDiffPixels(processed.diffResult.rawDiffValues, gain)
                 val maskPixels = PixelDiffEngine.renderBinaryMaskPixels(processed.diffResult.binaryMask)
                 val overlayPixels = PixelDiffEngine.renderColorOverlayPixels(
                     processed.normalizedComparison.pixels,
                     processed.diffResult.rawDiffValues,
-                    processed.diffResult.binaryMask
+                    processed.diffResult.binaryMask,
+                    gain
                 )
+                if (run.settings.regionMode != AnalysisRegionMode.FULL_FRAME) {
+                    val primary = run.settings.primaryRoi.toPixelBounds(refBuffer.width, refBuffer.height)
+                    val secondary = if (run.settings.regionMode == AnalysisRegionMode.DUAL_JOINT_ROI) {
+                        run.settings.secondaryRoi.toPixelBounds(refBuffer.width, refBuffer.height)
+                    } else null
+                    PixelDiffEngine.drawRoiBorders(absPixels, refBuffer.width, refBuffer.height, primary, secondary)
+                    PixelDiffEngine.drawRoiBorders(overlayPixels, refBuffer.width, refBuffer.height, primary, secondary)
+                }
 
                 QuadBitmaps(
                     comparison = processed.normalizedComparison.toBitmap(),

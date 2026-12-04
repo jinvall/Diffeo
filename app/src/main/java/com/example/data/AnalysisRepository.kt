@@ -7,6 +7,7 @@ import com.example.data.local.AnalysisRunEntity
 import com.example.data.local.ExportRecordEntity
 import com.example.data.local.FrameResultEntity
 import com.example.domain.model.AlignmentResult
+import com.example.domain.model.AnalysisRegionMode
 import com.example.domain.model.AnalysisRunDetail
 import com.example.domain.model.AnalysisStatus
 import com.example.domain.model.ChangedRegion
@@ -14,6 +15,7 @@ import com.example.domain.model.ComparisonSettings
 import com.example.domain.model.CumulativeChangeSummary
 import com.example.domain.model.ExportLocationRecord
 import com.example.domain.model.FrameDiffStats
+import com.example.domain.model.MicroMotionStats
 import com.example.domain.model.VideoMetadata
 import com.example.storage.ArtifactStorage
 import kotlinx.coroutines.flow.Flow
@@ -67,8 +69,16 @@ class AnalysisRepository(
         analysisHeight: Int,
         settings: ComparisonSettings
     ): Long {
+        val evaluatedPixels = when (settings.regionMode) {
+            AnalysisRegionMode.FULL_FRAME -> analysisWidth * analysisHeight
+            AnalysisRegionMode.SINGLE_ROI -> settings.primaryRoi.toPixelBounds(analysisWidth, analysisHeight).pixelCount
+            AnalysisRegionMode.DUAL_JOINT_ROI -> (
+                settings.primaryRoi.toPixelBounds(analysisWidth, analysisHeight).pixelCount +
+                    settings.secondaryRoi.toPixelBounds(analysisWidth, analysisHeight).pixelCount
+                ).coerceAtMost(analysisWidth * analysisHeight)
+        }
         val emptySummary = CumulativeChangeSummary(
-            totalPixels = analysisWidth * analysisHeight,
+            totalPixels = evaluatedPixels,
             cumulativeChangedPixels = 0,
             cumulativePercentage = 0.0,
             framesAnalyzed = 0,
@@ -135,6 +145,7 @@ class AnalysisRepository(
                     detectedRegionCount = frame.detectedRegionCount,
                     detectedRegionsJson = json.encodeToString(frame.detectedRegions),
                     alignmentResultJson = frame.alignmentResult?.let { json.encodeToString(it) },
+                    microMotionJson = frame.microMotion?.let { json.encodeToString(it) },
                     hasSavedArtifacts = frame.hasSavedArtifacts
                 )
             }
@@ -195,6 +206,9 @@ class AnalysisRepository(
         val alignment: AlignmentResult? = entity.alignmentResultJson?.let {
             runCatching { json.decodeFromString<AlignmentResult>(it) }.getOrNull()
         }
+        val microMotion: MicroMotionStats? = entity.microMotionJson?.let {
+            runCatching { json.decodeFromString<MicroMotionStats>(it) }.getOrNull()
+        }
         return FrameDiffStats(
             frameIndex = entity.frameIndex,
             timestampMs = entity.timestampMs,
@@ -206,6 +220,7 @@ class AnalysisRepository(
             detectedRegionCount = entity.detectedRegionCount,
             detectedRegions = regions,
             alignmentResult = alignment,
+            microMotion = microMotion,
             hasSavedArtifacts = entity.hasSavedArtifacts
         )
     }
