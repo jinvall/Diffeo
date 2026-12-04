@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import android.net.Uri
+import androidx.activity.compose.setContent
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -193,5 +194,107 @@ class ExampleRobolectricTest {
         repo.deleteRun(id)
         assertEquals(null, repo.getRunDetail(id))
         db.close()
+    }
+
+    @Test
+    fun `results playback and diff-only buffer controls trigger callbacks`() {
+        val dummyMeta = VideoMetadata(
+            uriString = "file:///sample.mp4",
+            displayName = "sample.mp4",
+            durationMs = 2000L,
+            width = 320,
+            height = 180,
+            frameRate = 30f,
+            codec = "H.264",
+            mimeType = "video/avc",
+            fileSizeBytes = 1024L,
+            isSupported = true
+        )
+        val frames = listOf(
+            FrameDiffStats(0, 0L, changedPixels = 0, totalPixels = 57600, changedPercentage = 0.0, averageDifference = 0.0, maxDifference = 0, detectedRegionCount = 0),
+            FrameDiffStats(1, 500L, changedPixels = 120, totalPixels = 57600, changedPercentage = 0.21, averageDifference = 3.2, maxDifference = 80, detectedRegionCount = 1)
+        )
+        val run = com.example.domain.model.AnalysisRunDetail(
+            id = 42L,
+            analysisName = "Joint Diff Test",
+            createdAtEpochMs = 1_700_000_000_000L,
+            status = AnalysisStatus.COMPLETED,
+            referenceVideo = dummyMeta,
+            comparisonVideo = dummyMeta,
+            referenceTimestampMs = 0L,
+            analysisWidth = 320,
+            analysisHeight = 180,
+            settings = ComparisonSettings(useSingleVideoSource = true),
+            summary = com.example.domain.model.CumulativeChangeSummary(
+                totalPixels = 57600,
+                cumulativeChangedPixels = 120,
+                cumulativePercentage = 0.21,
+                framesAnalyzed = 2,
+                framesSkipped = 0,
+                isExhaustive = true,
+                peakFrameTimestampMs = 500L,
+                peakFrameChangedPercentage = 0.21,
+                cumulativeRegionCount = 1
+            ),
+            frames = frames,
+            artifactDirectoryPath = "/tmp"
+        )
+
+        var isolateToggled = false
+        var changedOnlyToggled = false
+        var playToggled = false
+        var selectedBuffer = -1
+
+        composeTestRule.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                com.example.ui.theme.VideoPixelDiffTheme {
+                    com.example.ui.screens.ResultsScreen(
+                        state = com.example.ui.InspectorUiState(
+                            selectedRunId = run.id,
+                            runDetail = run,
+                            selectedFrame = frames[1],
+                            isolateDiffPixelsOnly = false,
+                            diffDisplayBufferPx = 6
+                        ),
+                        activeProgress = null,
+                        onSelectViewMode = {},
+                        onSelectFrame = {},
+                        onToggleChangedOnly = { changedOnlyToggled = true },
+                        onToggleMicroMotionOnly = {},
+                        onSetDiffGainMultiplier = {},
+                        onToggleCumulativeBinaryMask = {},
+                        onToggleIsolateDiffOnly = { isolateToggled = true },
+                        onSetDiffDisplayBufferPx = { selectedBuffer = it },
+                        onToggleFramePlayback = { playToggled = true },
+                        onStepFrame = {},
+                        onSetPlaybackFps = {},
+                        onPause = {},
+                        onResume = {},
+                        onCancel = {},
+                        onExportPng = { _, _, _, _ -> },
+                        onExportCsv = { _, _ -> },
+                        onExportJson = { _, _ -> },
+                        onExportHtml = { _, _ -> },
+                        onExportVideo = { _, _ -> },
+                        onDismissFeedback = {}
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("results_list")
+            .performScrollToNode(hasTestTag("diff_playback_controls_card"))
+        composeTestRule.onNodeWithTag("diff_playback_controls_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("play_pause_diff_button").performClick()
+        composeTestRule.onNodeWithTag("isolate_diff_pixels_chip").performClick()
+        composeTestRule.onNodeWithTag("playback_changed_frames_chip").performClick()
+        composeTestRule.onNodeWithTag("diff_buffer_preset_12px").performClick()
+        composeTestRule.waitForIdle()
+
+        assertTrue(playToggled)
+        assertTrue(isolateToggled)
+        assertTrue(changedOnlyToggled)
+        assertEquals(12, selectedBuffer)
     }
 }

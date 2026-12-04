@@ -220,6 +220,11 @@ fun VideoPixelDiffApp(viewModel: MainViewModel = viewModel()) {
                             onToggleMicroMotionOnly = viewModel::toggleMicroMotionFilter,
                             onSetDiffGainMultiplier = viewModel::setDiffGainMultiplier,
                             onToggleCumulativeBinaryMask = viewModel::toggleCumulativeBinaryMask,
+                            onToggleIsolateDiffOnly = viewModel::toggleIsolateDiffPixelsOnly,
+                            onSetDiffDisplayBufferPx = viewModel::setDiffDisplayBufferPx,
+                            onToggleFramePlayback = viewModel::toggleFramePlayback,
+                            onStepFrame = viewModel::stepInspectorFrame,
+                            onSetPlaybackFps = viewModel::setPlaybackFps,
                             onPause = viewModel::pauseActiveAnalysis,
                             onResume = viewModel::resumeAnalysis,
                             onCancel = viewModel::cancelAnalysis,
@@ -227,7 +232,7 @@ fun VideoPixelDiffApp(viewModel: MainViewModel = viewModel()) {
                             onExportCsv = viewModel::exportCsv,
                             onExportJson = viewModel::exportJson,
                             onExportHtml = viewModel::exportHtml,
-                            onExportVideo = viewModel::exportAnnotatedVideo,
+                            onExportVideo = { uri, name -> viewModel.exportAnnotatedVideo(uri, name) },
                             onDismissFeedback = viewModel::clearExportFeedback
                         )
                     }

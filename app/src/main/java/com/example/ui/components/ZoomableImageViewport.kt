@@ -46,16 +46,17 @@ fun ZoomableImageViewport(
     bitmap: Bitmap?,
     contentDescription: String,
     badgeLabel: String,
+    resetKey: Any? = Unit,
     modifier: Modifier = Modifier
 ) {
-    var scale by remember(bitmap) { mutableFloatStateOf(1f) }
-    var offset by remember(bitmap) { mutableStateOf(Offset.Zero) }
+    var scale by remember(resetKey) { mutableFloatStateOf(1f) }
+    var offset by remember(resetKey) { mutableStateOf(Offset.Zero) }
 
     Box(
         modifier = modifier
             .clip(MaterialTheme.shapes.large)
             .background(Color.Black)
-            .pointerInput(bitmap) {
+            .pointerInput(resetKey) {
                 detectTransformGestures { _, pan, zoom, _ ->
                     val newScale = (scale * zoom).coerceIn(1f, 10f)
                     scale = newScale
@@ -71,7 +72,7 @@ fun ZoomableImageViewport(
                     }
                 }
             }
-            .pointerInput(bitmap) {
+            .pointerInput(resetKey) {
                 detectTapGestures(
                     onDoubleTap = {
                         if (scale > 1.2f) {

@@ -30,6 +30,7 @@ import com.example.workers.AnalysisControlBus
 import com.example.workers.VideoComparisonWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -74,6 +76,10 @@ data class InspectorUiState(
     val showMicroMotionOnly: Boolean = false,
     val diffGainMultiplier: Int = 1,
     val showCumulativeBinaryMask: Boolean = false,
+    val isolateDiffPixelsOnly: Boolean = false,
+    val diffDisplayBufferPx: Int = 6,
+    val isPlayingFrames: Boolean = false,
+    val playbackFps: Float = 4f,
     val referenceBitmap: Bitmap? = null,
     val comparisonBitmap: Bitmap? = null,
     val absDiffBitmap: Bitmap? = null,
@@ -113,6 +119,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var previewDecodeJob: Job? = null
     private var inspectRunJob: Job? = null
     private var inspectFrameJob: Job? = null
+    private var framePlaybackJob: Job? = null
+    private var cumulativeRenderJob: Job? = null
 
     fun selectReferenceVideo(uri: Uri) {
         takeReadPermission(uri)
@@ -345,13 +353,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openRunInInspector(analysisId: Long) {
         inspectRunJob?.cancel()
+        val switchingRun = _inspector.value.selectedRunId != analysisId
+        if (switchingRun) {
+            framePlaybackJob?.cancel()
+        }
         inspectRunJob = viewModelScope.launch {
             repository.observeRunDetail(analysisId).collectLatest { detail ->
                 if (detail == null) return@collectLatest
                 val dir = File(detail.artifactDirectoryPath)
+                val currentSettings = settings.value
+                val isolate = if (switchingRun) currentSettings.isolateDiffPixelsOnly else _inspector.value.isolateDiffPixelsOnly
+                val bufferPx = if (switchingRun) currentSettings.diffDisplayBufferPx else _inspector.value.diffDisplayBufferPx
+
                 val refBmp = withContext(Dispatchers.IO) { artifactStorage.loadReferenceBitmap(dir) }
-                val cumOverlayBmp = withContext(Dispatchers.IO) { artifactStorage.loadCumulativeOverlayBitmap(dir) }
-                val cumMaskBmp = withContext(Dispatchers.IO) { artifactStorage.loadCumulativeMaskBitmap(dir) }
+                val (cumOverlayBmp, cumMaskBmp) = loadOrRenderCumulativeBitmaps(detail, dir, isolate, bufferPx)
 
                 val previousSelectedIdx = _inspector.value.selectedFrame?.frameIndex
                 val selectedFrame = detail.frames.firstOrNull { it.frameIndex == previousSelectedIdx }
@@ -363,6 +378,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         selectedRunId = analysisId,
                         runDetail = detail,
                         selectedFrame = selectedFrame,
+                        isolateDiffPixelsOnly = isolate,
+                        diffDisplayBufferPx = bufferPx,
+                        isPlayingFrames = if (switchingRun) false else it.isPlayingFrames,
                         referenceBitmap = refBmp,
                         cumulativeOverlayBitmap = cumOverlayBmp,
                         cumulativeMaskBitmap = cumMaskBmp
@@ -377,12 +395,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectFrameForInspection(frame: FrameDiffStats) {
+        stopFramePlayback()
         val run = _inspector.value.runDetail ?: return
         _inspector.update { it.copy(selectedFrame = frame) }
         loadFrameVisualizations(run, frame)
     }
 
     fun setInspectionViewMode(mode: InspectionViewMode) {
+        if (mode == InspectionViewMode.REFERENCE || mode == InspectionViewMode.CUMULATIVE_MAP) {
+            stopFramePlayback()
+        }
         _inspector.update { it.copy(viewMode = mode) }
     }
 
@@ -394,12 +416,142 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _inspector.update { it.copy(showMicroMotionOnly = !it.showMicroMotionOnly) }
     }
 
+    fun toggleIsolateDiffPixelsOnly() {
+        val next = !_inspector.value.isolateDiffPixelsOnly
+        _inspector.update { it.copy(isolateDiffPixelsOnly = next) }
+        viewModelScope.launch {
+            settingsDataStore.updateSettings { it.copy(isolateDiffPixelsOnly = next) }
+        }
+        val run = _inspector.value.runDetail ?: return
+        refreshCumulativeBitmaps(run)
+        val frame = _inspector.value.selectedFrame ?: return
+        if (!_inspector.value.isPlayingFrames) {
+            loadFrameVisualizations(run, frame)
+        }
+    }
+
+    fun setDiffDisplayBufferPx(bufferPx: Int) {
+        val clamped = bufferPx.coerceIn(0, 40)
+        if (_inspector.value.diffDisplayBufferPx == clamped) return
+        _inspector.update { it.copy(diffDisplayBufferPx = clamped) }
+        viewModelScope.launch {
+            settingsDataStore.updateSettings { it.copy(diffDisplayBufferPx = clamped) }
+        }
+        val run = _inspector.value.runDetail ?: return
+        refreshCumulativeBitmaps(run)
+        val frame = _inspector.value.selectedFrame ?: return
+        if (!_inspector.value.isPlayingFrames) {
+            loadFrameVisualizations(run, frame)
+        }
+    }
+
+    fun setPlaybackFps(fps: Float) {
+        _inspector.update { it.copy(playbackFps = fps.coerceIn(1f, 12f)) }
+    }
+
+    fun stepInspectorFrame(delta: Int) {
+        stopFramePlayback()
+        val state = _inspector.value
+        val run = state.runDetail ?: return
+        val frames = getFilteredFrames(run, state)
+        if (frames.isEmpty()) return
+        val currentIdx = frames.indexOfFirst { it.frameIndex == state.selectedFrame?.frameIndex }
+        val targetIdx = if (currentIdx < 0) 0 else (currentIdx + delta).coerceIn(0, frames.lastIndex)
+        val targetFrame = frames[targetIdx]
+        _inspector.update { it.copy(selectedFrame = targetFrame) }
+        loadFrameVisualizations(run, targetFrame)
+    }
+
+    fun toggleFramePlayback() {
+        if (_inspector.value.isPlayingFrames) {
+            stopFramePlayback()
+            return
+        }
+        val initialState = _inspector.value
+        val run = initialState.runDetail ?: return
+        val initialFrames = getFilteredFrames(run, initialState)
+        if (initialFrames.isEmpty()) {
+            _inspector.update { it.copy(frameLoadNotice = "No matching frames to play with the current filter.") }
+            return
+        }
+
+        // If user is currently on Reference or Cumulative tab, switch automatically to Overlay so motion plays immediately
+        val activeMode = if (initialState.viewMode == InspectionViewMode.REFERENCE ||
+            initialState.viewMode == InspectionViewMode.CUMULATIVE_MAP
+        ) {
+            InspectionViewMode.COLOR_OVERLAY
+        } else {
+            initialState.viewMode
+        }
+
+        inspectFrameJob?.cancel()
+        framePlaybackJob?.cancel()
+        _inspector.update { it.copy(isPlayingFrames = true, viewMode = activeMode, frameLoadNotice = null) }
+
+        framePlaybackJob = viewModelScope.launch {
+            try {
+                while (isActive && _inspector.value.isPlayingFrames) {
+                    val curState = _inspector.value
+                    val curRun = curState.runDetail ?: break
+                    val frames = getFilteredFrames(curRun, curState)
+                    if (frames.isEmpty()) break
+
+                    val curIdx = frames.indexOfFirst { it.frameIndex == curState.selectedFrame?.frameIndex }
+                    val nextIdx = if (curIdx < 0) 0 else (curIdx + 1) % frames.size
+                    val nextFrame = frames[nextIdx]
+
+                    val rendered = renderFrameVisualizationsSuspend(
+                        run = curRun,
+                        frame = nextFrame,
+                        gain = curState.diffGainMultiplier,
+                        isolateDiffOnly = curState.isolateDiffPixelsOnly,
+                        bufferPx = curState.diffDisplayBufferPx
+                    )
+
+                    if (!isActive || !_inspector.value.isPlayingFrames) break
+                    if (rendered != null) {
+                        _inspector.update {
+                            it.copy(
+                                selectedFrame = nextFrame,
+                                comparisonBitmap = rendered.comparison ?: it.comparisonBitmap,
+                                absDiffBitmap = rendered.absDiff ?: it.absDiffBitmap,
+                                binaryMaskBitmap = rendered.binaryMask ?: it.binaryMaskBitmap,
+                                colorOverlayBitmap = rendered.colorOverlay ?: it.colorOverlayBitmap,
+                                isLoadingFrame = false,
+                                frameLoadNotice = rendered.notice
+                            )
+                        }
+                    } else {
+                        _inspector.update { it.copy(selectedFrame = nextFrame, isLoadingFrame = false) }
+                    }
+
+                    val frameDelayMs = (1000f / _inspector.value.playbackFps.coerceIn(1f, 12f))
+                        .toLong()
+                        .coerceIn(80L, 1200L)
+                    delay(frameDelayMs)
+                }
+            } finally {
+                _inspector.update { it.copy(isPlayingFrames = false) }
+            }
+        }
+    }
+
+    fun stopFramePlayback() {
+        framePlaybackJob?.cancel()
+        framePlaybackJob = null
+        if (_inspector.value.isPlayingFrames) {
+            _inspector.update { it.copy(isPlayingFrames = false) }
+        }
+    }
+
     fun setDiffGainMultiplier(gain: Int) {
         val clamped = gain.coerceIn(1, 16)
         _inspector.update { it.copy(diffGainMultiplier = clamped) }
         val run = _inspector.value.runDetail ?: return
         val frame = _inspector.value.selectedFrame ?: return
-        loadFrameVisualizations(run, frame)
+        if (!_inspector.value.isPlayingFrames) {
+            loadFrameVisualizations(run, frame)
+        }
     }
 
     fun toggleCumulativeBinaryMask() {
@@ -409,6 +561,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteHistoryRun(analysisId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
             if (_inspector.value.selectedRunId == analysisId) {
+                stopFramePlayback()
                 _inspector.update { InspectorUiState() }
             }
             repository.deleteRun(analysisId)
@@ -502,11 +655,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun exportAnnotatedVideo(destUri: Uri, suggestedName: String) {
-        val run = _inspector.value.runDetail ?: return
+    fun exportAnnotatedVideo(
+        destUri: Uri,
+        suggestedName: String,
+        onlyChangedFrames: Boolean = _inspector.value.showChangedFramesOnly
+    ) {
+        val state = _inspector.value
+        val run = state.runDetail ?: return
         viewModelScope.launch {
             _inspector.update { it.copy(isExporting = true, exportProgress = 0f, exportFeedback = null) }
-            val result = exportEngine.exportAnnotatedVideoToUri(run, destUri) { pct ->
+            val result = exportEngine.exportAnnotatedVideoToUri(
+                run = run,
+                destUri = destUri,
+                isolateDiffOnly = state.isolateDiffPixelsOnly,
+                diffBufferPx = state.diffDisplayBufferPx,
+                gainMultiplier = state.diffGainMultiplier,
+                onlyChangedFrames = onlyChangedFrames
+            ) { pct ->
                 _inspector.update { it.copy(exportProgress = pct) }
             }
             result.onSuccess {
@@ -522,55 +687,82 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun getFilteredFrames(run: AnalysisRunDetail, state: InspectorUiState): List<FrameDiffStats> {
+        return run.frames.filter { frame ->
+            val passChanged = !state.showChangedFramesOnly || frame.changedPixels > 0
+            val passMicro = !state.showMicroMotionOnly || (frame.microMotion?.microMovementDetected == true)
+            passChanged && passMicro
+        }
+    }
+
+    private fun refreshCumulativeBitmaps(run: AnalysisRunDetail) {
+        cumulativeRenderJob?.cancel()
+        val isolate = _inspector.value.isolateDiffPixelsOnly
+        val bufferPx = _inspector.value.diffDisplayBufferPx
+        cumulativeRenderJob = viewModelScope.launch {
+            val (cumOverlayBmp, cumMaskBmp) = loadOrRenderCumulativeBitmaps(
+                detail = run,
+                dir = File(run.artifactDirectoryPath),
+                isolateDiffOnly = isolate,
+                bufferPx = bufferPx
+            )
+            _inspector.update {
+                it.copy(
+                    cumulativeOverlayBitmap = cumOverlayBmp ?: it.cumulativeOverlayBitmap,
+                    cumulativeMaskBitmap = cumMaskBmp ?: it.cumulativeMaskBitmap
+                )
+            }
+        }
+    }
+
+    private suspend fun loadOrRenderCumulativeBitmaps(
+        detail: AnalysisRunDetail,
+        dir: File,
+        isolateDiffOnly: Boolean,
+        bufferPx: Int
+    ): Pair<Bitmap?, Bitmap?> = withContext(Dispatchers.IO) {
+        if (!isolateDiffOnly) {
+            return@withContext artifactStorage.loadCumulativeOverlayBitmap(dir) to
+                artifactStorage.loadCumulativeMaskBitmap(dir)
+        }
+        val evalPx = RoiMaskHelper.computeEvaluatedPixelCount(detail.analysisWidth, detail.analysisHeight, detail.settings)
+        val map = artifactStorage.loadCumulativeMap(dir, evalPx)
+        val refBuf = artifactStorage.loadReferenceBuffer(dir)
+        if (map == null || refBuf == null) {
+            return@withContext artifactStorage.loadCumulativeOverlayBitmap(dir) to
+                artifactStorage.loadCumulativeMaskBitmap(dir)
+        }
+        val maxTs = (detail.frames.lastOrNull()?.timestampMs ?: 1L).coerceAtLeast(1L)
+        val overlayPixels = map.renderCumulativeOverlayPixels(
+            referencePixels = refBuf.pixels,
+            maxTimestampMs = maxTs,
+            isolateDiffOnly = true,
+            bufferPx = bufferPx
+        )
+        val maskPixels = map.renderCumulativeBinaryPixels(
+            isolateDiffOnly = true,
+            bufferPx = bufferPx
+        )
+        if (detail.settings.regionMode != AnalysisRegionMode.FULL_FRAME) {
+            RoiMaskHelper.drawSettingsShapeBorders(overlayPixels, map.width, map.height, detail.settings)
+        }
+        val overlayBmp = PixelBuffer(map.width, map.height, overlayPixels).toBitmap()
+        val maskBmp = PixelBuffer(map.width, map.height, maskPixels).toBitmap()
+        overlayBmp to maskBmp
+    }
+
     private fun loadFrameVisualizations(run: AnalysisRunDetail, frame: FrameDiffStats) {
         inspectFrameJob?.cancel()
         inspectFrameJob = viewModelScope.launch {
             _inspector.update { it.copy(isLoadingFrame = true, frameLoadNotice = null) }
-            val dir = File(run.artifactDirectoryPath)
-            val result = withContext(Dispatchers.IO) {
-                val refBuffer = artifactStorage.loadReferenceBuffer(dir) ?: return@withContext null
-                var notice: String? = null
-                val compBuffer = artifactStorage.loadFrameComparisonSnapshot(dir, frame.frameIndex)
-                    ?: runCatching {
-                        MediaCodecFrameDecoder.decodeSingleFrame(
-                            appContext,
-                            Uri.parse(run.comparisonVideo.uriString),
-                            frame.timestampMs,
-                            refBuffer.width,
-                            refBuffer.height
-                        )
-                    }.onFailure { err ->
-                        notice = "Original comparison video unavailable (${err.message ?: "permission revoked"}); cached snapshots remain viewable."
-                    }.getOrNull()
-
-                if (compBuffer == null) {
-                    return@withContext QuadBitmaps(null, null, null, null, notice)
-                }
-
-                val gain = _inspector.value.diffGainMultiplier
-                val pipeline = FrameComparisonPipeline(refBuffer, run.settings)
-                val processed = pipeline.processFrame(frame.frameIndex, frame.timestampMs, compBuffer)
-                val absPixels = PixelDiffEngine.renderAbsoluteDiffPixels(processed.diffResult.rawDiffValues, gain)
-                val maskPixels = PixelDiffEngine.renderBinaryMaskPixels(processed.diffResult.binaryMask)
-                val overlayPixels = PixelDiffEngine.renderColorOverlayPixels(
-                    processed.normalizedComparison.pixels,
-                    processed.diffResult.rawDiffValues,
-                    processed.diffResult.binaryMask,
-                    gain
-                )
-                if (run.settings.regionMode != AnalysisRegionMode.FULL_FRAME) {
-                    RoiMaskHelper.drawSettingsShapeBorders(absPixels, refBuffer.width, refBuffer.height, run.settings)
-                    RoiMaskHelper.drawSettingsShapeBorders(overlayPixels, refBuffer.width, refBuffer.height, run.settings)
-                }
-
-                QuadBitmaps(
-                    comparison = processed.normalizedComparison.toBitmap(),
-                    absDiff = PixelBuffer(refBuffer.width, refBuffer.height, absPixels).toBitmap(),
-                    binaryMask = PixelBuffer(refBuffer.width, refBuffer.height, maskPixels).toBitmap(),
-                    colorOverlay = PixelBuffer(refBuffer.width, refBuffer.height, overlayPixels).toBitmap(),
-                    notice = notice
-                )
-            }
+            val state = _inspector.value
+            val result = renderFrameVisualizationsSuspend(
+                run = run,
+                frame = frame,
+                gain = state.diffGainMultiplier,
+                isolateDiffOnly = state.isolateDiffPixelsOnly,
+                bufferPx = state.diffDisplayBufferPx
+            )
 
             if (result != null) {
                 _inspector.update {
@@ -592,6 +784,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    private suspend fun renderFrameVisualizationsSuspend(
+        run: AnalysisRunDetail,
+        frame: FrameDiffStats,
+        gain: Int,
+        isolateDiffOnly: Boolean,
+        bufferPx: Int
+    ): QuadBitmaps? = withContext(Dispatchers.IO) {
+        val dir = File(run.artifactDirectoryPath)
+        val refBuffer = artifactStorage.loadReferenceBuffer(dir) ?: return@withContext null
+        var notice: String? = null
+        val compBuffer = artifactStorage.loadFrameComparisonSnapshot(dir, frame.frameIndex)
+            ?: runCatching {
+                MediaCodecFrameDecoder.decodeSingleFrame(
+                    appContext,
+                    Uri.parse(run.comparisonVideo.uriString),
+                    frame.timestampMs,
+                    refBuffer.width,
+                    refBuffer.height
+                )
+            }.onFailure { err ->
+                notice = "Original comparison video unavailable (${err.message ?: "permission revoked"}); cached snapshots remain viewable."
+            }.getOrNull()
+
+        if (compBuffer == null) {
+            return@withContext QuadBitmaps(null, null, null, null, notice)
+        }
+
+        val pipeline = FrameComparisonPipeline(refBuffer, run.settings)
+        val processed = pipeline.processFrame(frame.frameIndex, frame.timestampMs, compBuffer)
+        val compPixels = PixelDiffEngine.renderComparisonIsolatedPixels(
+            comparisonPixels = processed.normalizedComparison.pixels,
+            binaryMask = processed.diffResult.binaryMask,
+            width = refBuffer.width,
+            height = refBuffer.height,
+            isolateDiffOnly = isolateDiffOnly,
+            bufferPx = bufferPx
+        )
+        val absPixels = PixelDiffEngine.renderAbsoluteDiffPixels(
+            rawDiffValues = processed.diffResult.rawDiffValues,
+            gainMultiplier = gain,
+            binaryMask = processed.diffResult.binaryMask,
+            width = refBuffer.width,
+            height = refBuffer.height,
+            isolateDiffOnly = isolateDiffOnly,
+            bufferPx = bufferPx
+        )
+        val maskPixels = PixelDiffEngine.renderBinaryMaskPixels(
+            binaryMask = processed.diffResult.binaryMask,
+            width = refBuffer.width,
+            height = refBuffer.height,
+            isolateDiffOnly = isolateDiffOnly,
+            bufferPx = bufferPx
+        )
+        val overlayPixels = PixelDiffEngine.renderColorOverlayPixels(
+            comparisonPixels = processed.normalizedComparison.pixels,
+            rawDiffValues = processed.diffResult.rawDiffValues,
+            binaryMask = processed.diffResult.binaryMask,
+            gainMultiplier = gain,
+            width = refBuffer.width,
+            height = refBuffer.height,
+            isolateDiffOnly = isolateDiffOnly,
+            bufferPx = bufferPx
+        )
+        if (run.settings.regionMode != AnalysisRegionMode.FULL_FRAME) {
+            if (isolateDiffOnly) {
+                RoiMaskHelper.drawSettingsShapeBorders(compPixels, refBuffer.width, refBuffer.height, run.settings)
+            }
+            RoiMaskHelper.drawSettingsShapeBorders(absPixels, refBuffer.width, refBuffer.height, run.settings)
+            RoiMaskHelper.drawSettingsShapeBorders(overlayPixels, refBuffer.width, refBuffer.height, run.settings)
+        }
+
+        QuadBitmaps(
+            comparison = PixelBuffer(refBuffer.width, refBuffer.height, compPixels).toBitmap(),
+            absDiff = PixelBuffer(refBuffer.width, refBuffer.height, absPixels).toBitmap(),
+            binaryMask = PixelBuffer(refBuffer.width, refBuffer.height, maskPixels).toBitmap(),
+            colorOverlay = PixelBuffer(refBuffer.width, refBuffer.height, overlayPixels).toBitmap(),
+            notice = notice
+        )
     }
 
     private fun decodePreviewFrame(uri: Uri, timestampMs: Long) {

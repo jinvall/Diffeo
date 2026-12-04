@@ -15,8 +15,9 @@
 - [x] Adaptive Compose UI (`WorkspaceScreen.kt`, `ResultsScreen.kt`, `HistoryScreen.kt`, `SettingsScreen.kt`, `ZoomableImageViewport.kt`, `ReferenceVideoPreview.kt`)
 - [x] Interactive ROI selection (`Full Frame`, `Selected Region`, `Joint (A vs B)`) with `Crop / Box`, `Circle / Oval`, and finger-drawn `Freehand Rope` shapes (`RoiSelectorOverlay.kt`, `RoiMaskHelper.kt`)
 - [x] Optional Single-Video Source scan mode alongside Two-Video comparison (`WorkspaceScreen.kt`, `SettingsScreen.kt`, `VideoComparisonRunner.kt`)
+- [x] Diff Playback transport, `Diff Pixels Only` isolation, `Changed Frames Only` filter, and `0–40 px` surrounding buffer (`ResultsScreen.kt`, `PixelDiffEngine.kt`, `ExportEngine.kt`)
 - [x] Sub-pixel bilinear ZNCC micro-motion & dual butt-joint relative slip detector (`MicroMotionAnalyzer.kt`)
-- [x] Automated unit and Robolectric tests (23 passing tests in `PixelDiffEngineTest.kt`, `ExportAndFormatTest.kt`, `ExampleRobolectricTest.kt`, `ExampleUnitTest.kt`)
+- [x] Automated unit and Robolectric tests (25 passing tests in `PixelDiffEngineTest.kt`, `ExportAndFormatTest.kt`, `ExampleRobolectricTest.kt`, `ExampleUnitTest.kt`)
 - [x] Debug APK compilation (`app/build/outputs/apk/debug/app-debug.apk`)
 - [x] Documentation (`README.md`, `OVERVIEW.md`, `TODO.md`, `CHANGELOG.md`)
 

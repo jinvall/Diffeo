@@ -211,25 +211,167 @@ object PixelDiffEngine {
         )
     }
 
+    /**
+     * Expands a binary diff mask by [bufferPx] pixels using a fast 2-pass 8-neighbor Chamfer (2,3)
+     * distance transform in O(W * H) time regardless of buffer radius.
+     */
+    fun buildBufferedMask(
+        binaryMask: ByteArray,
+        width: Int,
+        height: Int,
+        bufferPx: Int
+    ): BooleanArray {
+        val total = width * height
+        if (total <= 0 || binaryMask.size != total) return BooleanArray(binaryMask.size)
+        val clampedBuffer = bufferPx.coerceIn(0, 64)
+        if (clampedBuffer == 0) {
+            return BooleanArray(total) { binaryMask[it].toInt() != 0 }
+        }
+
+        val maxDist = clampedBuffer * 2
+        val inf = maxDist + 16
+        val dist = IntArray(total)
+        var hasChanged = false
+        for (i in 0 until total) {
+            if (binaryMask[i].toInt() != 0) {
+                dist[i] = 0
+                hasChanged = true
+            } else {
+                dist[i] = inf
+            }
+        }
+        if (!hasChanged) return BooleanArray(total)
+
+        // Forward pass
+        for (y in 0 until height) {
+            val row = y * width
+            val prevRow = row - width
+            for (x in 0 until width) {
+                val idx = row + x
+                var d = dist[idx]
+                if (d == 0) continue
+                if (x > 0) {
+                    val cand = dist[idx - 1] + 2
+                    if (cand < d) d = cand
+                }
+                if (y > 0) {
+                    val up = dist[prevRow + x] + 2
+                    if (up < d) d = up
+                    if (x > 0) {
+                        val upLeft = dist[prevRow + x - 1] + 3
+                        if (upLeft < d) d = upLeft
+                    }
+                    if (x + 1 < width) {
+                        val upRight = dist[prevRow + x + 1] + 3
+                        if (upRight < d) d = upRight
+                    }
+                }
+                dist[idx] = d
+            }
+        }
+
+        // Backward pass
+        for (y in height - 1 downTo 0) {
+            val row = y * width
+            val nextRow = row + width
+            for (x in width - 1 downTo 0) {
+                val idx = row + x
+                var d = dist[idx]
+                if (d == 0) continue
+                if (x + 1 < width) {
+                    val cand = dist[idx + 1] + 2
+                    if (cand < d) d = cand
+                }
+                if (y + 1 < height) {
+                    val down = dist[nextRow + x] + 2
+                    if (down < d) d = down
+                    if (x + 1 < width) {
+                        val downRight = dist[nextRow + x + 1] + 3
+                        if (downRight < d) d = downRight
+                    }
+                    if (x > 0) {
+                        val downLeft = dist[nextRow + x - 1] + 3
+                        if (downLeft < d) d = downLeft
+                    }
+                }
+                dist[idx] = d
+            }
+        }
+
+        return BooleanArray(total) { dist[it] <= maxDist }
+    }
+
+    fun renderComparisonIsolatedPixels(
+        comparisonPixels: IntArray,
+        binaryMask: ByteArray,
+        width: Int,
+        height: Int,
+        isolateDiffOnly: Boolean,
+        bufferPx: Int = 0,
+        outPixels: IntArray = IntArray(comparisonPixels.size)
+    ): IntArray {
+        if (!isolateDiffOnly || width <= 0 || height <= 0 || binaryMask.size != comparisonPixels.size) {
+            comparisonPixels.copyInto(outPixels)
+            return outPixels
+        }
+        val visible = buildBufferedMask(binaryMask, width, height, bufferPx)
+        for (i in comparisonPixels.indices) {
+            outPixels[i] = if (visible[i]) comparisonPixels[i] else 0xFF000000.toInt()
+        }
+        return outPixels
+    }
+
     fun renderAbsoluteDiffPixels(
         rawDiffValues: ByteArray,
         gainMultiplier: Int = 1,
-        outPixels: IntArray = IntArray(rawDiffValues.size)
+        outPixels: IntArray = IntArray(rawDiffValues.size),
+        binaryMask: ByteArray? = null,
+        width: Int = 0,
+        height: Int = 0,
+        isolateDiffOnly: Boolean = false,
+        bufferPx: Int = 0
     ): IntArray {
         val gain = gainMultiplier.coerceIn(1, 16)
+        val visible = if (isolateDiffOnly && binaryMask != null && width > 0 && height > 0 && binaryMask.size == rawDiffValues.size) {
+            buildBufferedMask(binaryMask, width, height, bufferPx)
+        } else null
+
         for (i in rawDiffValues.indices) {
+            if (visible != null && !visible[i]) {
+                outPixels[i] = 0xFF000000.toInt()
+                continue
+            }
             val d = ((rawDiffValues[i].toInt() and 0xFF) * gain).coerceIn(0, 255)
-            outPixels[i] = (0xFF shl 24) or (d shl 16) or (d shl 8) or d
+            if (visible != null && binaryMask != null && binaryMask[i].toInt() == 0 && bufferPx > 0) {
+                val r = (d + 14).coerceAtMost(255)
+                val g = (d + 22).coerceAtMost(255)
+                val b = (d + 28).coerceAtMost(255)
+                outPixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            } else {
+                outPixels[i] = (0xFF shl 24) or (d shl 16) or (d shl 8) or d
+            }
         }
         return outPixels
     }
 
     fun renderBinaryMaskPixels(
         binaryMask: ByteArray,
-        outPixels: IntArray = IntArray(binaryMask.size)
+        outPixels: IntArray = IntArray(binaryMask.size),
+        width: Int = 0,
+        height: Int = 0,
+        isolateDiffOnly: Boolean = false,
+        bufferPx: Int = 0
     ): IntArray {
+        val visible = if (isolateDiffOnly && bufferPx > 0 && width > 0 && height > 0) {
+            buildBufferedMask(binaryMask, width, height, bufferPx)
+        } else null
+
         for (i in binaryMask.indices) {
-            outPixels[i] = if (binaryMask[i].toInt() != 0) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
+            outPixels[i] = when {
+                binaryMask[i].toInt() != 0 -> 0xFFFFFFFF.toInt()
+                visible != null && visible[i] -> 0xFF334155.toInt()
+                else -> 0xFF000000.toInt()
+            }
         }
         return outPixels
     }
@@ -239,9 +381,17 @@ object PixelDiffEngine {
         rawDiffValues: ByteArray,
         binaryMask: ByteArray,
         gainMultiplier: Int = 1,
-        outPixels: IntArray = IntArray(comparisonPixels.size)
+        outPixels: IntArray = IntArray(comparisonPixels.size),
+        width: Int = 0,
+        height: Int = 0,
+        isolateDiffOnly: Boolean = false,
+        bufferPx: Int = 0
     ): IntArray {
         val gain = gainMultiplier.coerceIn(1, 16)
+        val visible = if (isolateDiffOnly && width > 0 && height > 0 && binaryMask.size == comparisonPixels.size) {
+            buildBufferedMask(binaryMask, width, height, bufferPx)
+        } else null
+
         for (i in comparisonPixels.indices) {
             val base = comparisonPixels[i]
             val r = (base ushr 16) and 0xFF
@@ -249,10 +399,21 @@ object PixelDiffEngine {
             val b = base and 0xFF
 
             if (binaryMask[i].toInt() == 0) {
-                val dr = (r * 0.55f).roundToInt()
-                val dg = (g * 0.55f).roundToInt()
-                val db = (b * 0.55f).roundToInt()
-                outPixels[i] = (0xFF shl 24) or (dr shl 16) or (dg shl 8) or db
+                if (visible != null) {
+                    if (!visible[i]) {
+                        outPixels[i] = 0xFF000000.toInt()
+                    } else {
+                        val br = (r * 0.90f).roundToInt()
+                        val bg = (g * 0.90f).roundToInt()
+                        val bb = (b * 0.90f).roundToInt()
+                        outPixels[i] = (0xFF shl 24) or (br shl 16) or (bg shl 8) or bb
+                    }
+                } else {
+                    val dr = (r * 0.55f).roundToInt()
+                    val dg = (g * 0.55f).roundToInt()
+                    val db = (b * 0.55f).roundToInt()
+                    outPixels[i] = (0xFF shl 24) or (dr shl 16) or (dg shl 8) or db
+                }
             } else {
                 val d = ((rawDiffValues[i].toInt() and 0xFF) * gain).coerceIn(0, 255)
                 val norm = (d / 255f).coerceIn(0f, 1f)

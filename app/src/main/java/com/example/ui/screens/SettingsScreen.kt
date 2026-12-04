@@ -297,6 +297,31 @@ fun SettingsScreen(
                             modifier = Modifier.testTag("settings_native_roi_res_switch")
                         )
                     }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Isolate Diff Pixels Only by Default", style = MaterialTheme.typography.titleSmall)
+                        Switch(
+                            checked = settings.isolateDiffPixelsOnly,
+                            onCheckedChange = { checked -> onUpdateSettings { it.copy(isolateDiffPixelsOnly = checked) } },
+                            modifier = Modifier.testTag("settings_isolate_diff_switch")
+                        )
+                    }
+                    Text(
+                        "Diff Context Buffer: ${settings.diffDisplayBufferPx} px around changed pixels",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Slider(
+                        value = settings.diffDisplayBufferPx.toFloat(),
+                        onValueChange = { v ->
+                            onUpdateSettings { it.copy(diffDisplayBufferPx = v.roundToInt().coerceIn(0, 40)) }
+                        },
+                        valueRange = 0f..40f,
+                        modifier = Modifier.testTag("settings_diff_buffer_slider")
+                    )
                 }
             }
 

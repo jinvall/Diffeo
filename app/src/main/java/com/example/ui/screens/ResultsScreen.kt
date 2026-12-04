@@ -30,7 +30,12 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -38,10 +43,12 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -51,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -81,6 +89,11 @@ fun ResultsScreen(
     onToggleMicroMotionOnly: () -> Unit,
     onSetDiffGainMultiplier: (Int) -> Unit,
     onToggleCumulativeBinaryMask: () -> Unit,
+    onToggleIsolateDiffOnly: () -> Unit = {},
+    onSetDiffDisplayBufferPx: (Int) -> Unit = {},
+    onToggleFramePlayback: () -> Unit = {},
+    onStepFrame: (Int) -> Unit = {},
+    onSetPlaybackFps: (Float) -> Unit = {},
     onPause: (Long) -> Unit,
     onResume: (Long) -> Unit,
     onCancel: (Long) -> Unit,
@@ -180,7 +193,8 @@ fun ResultsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 840.dp),
+                .widthIn(max = 840.dp)
+                .testTag("results_list"),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -317,15 +331,35 @@ fun ResultsScreen(
                     bitmap = activeBitmap,
                     contentDescription = "${state.viewMode.label} image view",
                     badgeLabel = if (state.viewMode == InspectionViewMode.CUMULATIVE_MAP) {
-                        "CUMULATIVE MAP (${FormatUtils.formatPercentage(run.summary.cumulativePercentage)})"
+                        val isoTag = if (state.isolateDiffPixelsOnly) " • DIFF ONLY (+${state.diffDisplayBufferPx}px)" else ""
+                        "CUMULATIVE MAP (${FormatUtils.formatPercentage(run.summary.cumulativePercentage)})$isoTag"
                     } else {
                         val ts = state.selectedFrame?.timestampMs ?: run.referenceTimestampMs
-                        "${state.viewMode.label.uppercase()} @ ${FormatUtils.formatTimestampMs(ts)}"
+                        val isoTag = if (state.isolateDiffPixelsOnly) " • DIFF ONLY (+${state.diffDisplayBufferPx}px)" else ""
+                        "${state.viewMode.label.uppercase()} @ ${FormatUtils.formatTimestampMs(ts)}$isoTag"
                     },
+                    resetKey = run.id,
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(aspect)
                 )
+            }
+
+            // Diff Playback & Pixel Isolation Controls
+            if (run.frames.isNotEmpty()) {
+                item {
+                    DiffPlaybackControlCard(
+                        state = state,
+                        displayedFrames = displayedFrames,
+                        onTogglePlay = onToggleFramePlayback,
+                        onStepFrame = onStepFrame,
+                        onSelectFrame = onSelectFrame,
+                        onSetPlaybackFps = onSetPlaybackFps,
+                        onToggleIsolateDiffOnly = onToggleIsolateDiffOnly,
+                        onToggleChangedOnly = onToggleChangedOnly,
+                        onSetBufferPx = onSetDiffDisplayBufferPx
+                    )
+                }
             }
 
             if (state.frameLoadNotice != null) {
@@ -597,7 +631,16 @@ fun ResultsScreen(
                     showExportSheet = false
                     cumulativePngLauncher.launch("${baseFilePrefix}_cumulative.png")
                 }
-                ExportActionRow("Annotated Comparison Video (MP4)", Icons.Filled.Movie) {
+                val mp4Suffix = buildList {
+                    if (state.showChangedFramesOnly) add("Changed Frames Only")
+                    if (state.isolateDiffPixelsOnly) add("Diff-Only +${state.diffDisplayBufferPx}px")
+                }.joinToString(", ")
+                val mp4Label = if (mp4Suffix.isNotEmpty()) {
+                    "Annotated Comparison Video (MP4 — $mp4Suffix)"
+                } else {
+                    "Annotated Comparison Video (MP4)"
+                }
+                ExportActionRow(mp4Label, Icons.Filled.Movie) {
                     showExportSheet = false
                     videoMp4Launcher.launch("${baseFilePrefix}_annotated.mp4")
                 }
@@ -764,6 +807,194 @@ private fun MicroMotionTelemetryCard(
                     },
                     modifier = Modifier.testTag("jump_peak_micro_motion_chip")
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DiffPlaybackControlCard(
+    state: InspectorUiState,
+    displayedFrames: List<FrameDiffStats>,
+    onTogglePlay: () -> Unit,
+    onStepFrame: (Int) -> Unit,
+    onSelectFrame: (FrameDiffStats) -> Unit,
+    onSetPlaybackFps: (Float) -> Unit,
+    onToggleIsolateDiffOnly: () -> Unit,
+    onToggleChangedOnly: () -> Unit,
+    onSetBufferPx: (Int) -> Unit
+) {
+    val activeIdx = remember(displayedFrames, state.selectedFrame) {
+        displayedFrames.indexOfFirst { it.frameIndex == state.selectedFrame?.frameIndex }
+    }
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier.testTag("diff_playback_controls_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "DIFF PLAYBACK & PIXEL ISOLATION",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                val posText = if (displayedFrames.isEmpty()) {
+                    "0 / 0 frames"
+                } else {
+                    val idxLabel = if (activeIdx >= 0) activeIdx + 1 else 1
+                    "$idxLabel / ${displayedFrames.size}"
+                }
+                Text(
+                    text = posText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            // Play / Step Transport Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = { onStepFrame(-1) },
+                    enabled = displayedFrames.isNotEmpty(),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("prev_diff_frame_button")
+                ) {
+                    Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous frame")
+                }
+
+                FilledTonalButton(
+                    onClick = onTogglePlay,
+                    enabled = displayedFrames.isNotEmpty(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("play_pause_diff_button")
+                ) {
+                    Icon(
+                        imageVector = if (state.isPlayingFrames) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = null
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            state.isPlayingFrames -> "Pause"
+                            state.showChangedFramesOnly || state.isolateDiffPixelsOnly -> "Play Diff"
+                            else -> "Play Frames"
+                        }
+                    )
+                }
+
+                IconButton(
+                    onClick = { onStepFrame(1) },
+                    enabled = displayedFrames.isNotEmpty(),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("next_diff_frame_button")
+                ) {
+                    Icon(Icons.Filled.SkipNext, contentDescription = "Next frame")
+                }
+
+                AssistChip(
+                    onClick = {
+                        val nextFps = when {
+                            state.playbackFps < 3f -> 4f
+                            state.playbackFps < 6f -> 8f
+                            else -> 2f
+                        }
+                        onSetPlaybackFps(nextFps)
+                    },
+                    label = { Text("${state.playbackFps.roundToInt()} fps") },
+                    modifier = Modifier.testTag("playback_speed_chip")
+                )
+            }
+
+            if (displayedFrames.size > 1) {
+                Slider(
+                    value = activeIdx.coerceAtLeast(0).toFloat(),
+                    onValueChange = { pos ->
+                        val target = displayedFrames[pos.roundToInt().coerceIn(0, displayedFrames.lastIndex)]
+                        onSelectFrame(target)
+                    },
+                    valueRange = 0f..(displayedFrames.lastIndex.toFloat()),
+                    modifier = Modifier.testTag("diff_frame_scrub_slider")
+                )
+            }
+
+            // Diff-only pixel isolation & changed-frames playback chips
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                FilterChip(
+                    selected = state.isolateDiffPixelsOnly,
+                    onClick = onToggleIsolateDiffOnly,
+                    leadingIcon = { Icon(Icons.Filled.Visibility, contentDescription = null) },
+                    label = { Text("Diff Pixels Only") },
+                    modifier = Modifier.testTag("isolate_diff_pixels_chip")
+                )
+                FilterChip(
+                    selected = state.showChangedFramesOnly,
+                    onClick = onToggleChangedOnly,
+                    leadingIcon = { Icon(Icons.Filled.FilterList, contentDescription = null) },
+                    label = { Text("Changed Frames Only") },
+                    modifier = Modifier.testTag("playback_changed_frames_chip")
+                )
+            }
+
+            // Adjustable surrounding pixel buffer
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Buffer Around Changed Pixels: ${state.diffDisplayBufferPx} px",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Text(
+                        text = if (state.isolateDiffPixelsOnly) "Isolated" else "Full Scene",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (state.isolateDiffPixelsOnly) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Slider(
+                    value = state.diffDisplayBufferPx.toFloat(),
+                    onValueChange = { onSetBufferPx(it.roundToInt().coerceIn(0, 40)) },
+                    valueRange = 0f..40f,
+                    modifier = Modifier.testTag("diff_buffer_slider")
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0, 4, 12, 24).forEach { presetPx ->
+                        FilterChip(
+                            selected = state.diffDisplayBufferPx == presetPx,
+                            onClick = { onSetBufferPx(presetPx) },
+                            label = { Text("${presetPx}px") },
+                            modifier = Modifier.testTag("diff_buffer_preset_${presetPx}px")
+                        )
+                    }
+                }
+                if (!state.isolateDiffPixelsOnly) {
+                    Text(
+                        text = "Turn on 'Diff Pixels Only' above to hide unchanged background outside this ${state.diffDisplayBufferPx}px buffer.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }

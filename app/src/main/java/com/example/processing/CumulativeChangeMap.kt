@@ -75,22 +75,39 @@ class CumulativeChangeMap(
         }
     }
 
-    fun renderCumulativeBinaryPixels(outPixels: IntArray = IntArray(totalPixels)): IntArray {
-        return PixelDiffEngine.renderBinaryMaskPixels(cumulativeMask, outPixels)
+    fun renderCumulativeBinaryPixels(
+        outPixels: IntArray = IntArray(totalPixels),
+        isolateDiffOnly: Boolean = false,
+        bufferPx: Int = 0
+    ): IntArray {
+        return PixelDiffEngine.renderBinaryMaskPixels(
+            binaryMask = cumulativeMask,
+            outPixels = outPixels,
+            width = width,
+            height = height,
+            isolateDiffOnly = isolateDiffOnly,
+            bufferPx = bufferPx
+        )
     }
 
     /**
      * Renders a visual cumulative change heatmap over the reference frame:
-     * unchanged pixels are dimmed to 45% brightness; cumulative changed pixels are colored
-     * by detection recency / highlight (#00E5FF cyan -> #FF3D00 orange-red).
+     * unchanged pixels are dimmed to 45% brightness (or blacked out outside [bufferPx] when [isolateDiffOnly] is true);
+     * cumulative changed pixels are colored by detection recency (#FF2A6D coral -> #00E5FF cyan).
      */
     fun renderCumulativeOverlayPixels(
         referencePixels: IntArray,
         maxTimestampMs: Long,
-        outPixels: IntArray = IntArray(totalPixels)
+        outPixels: IntArray = IntArray(totalPixels),
+        isolateDiffOnly: Boolean = false,
+        bufferPx: Int = 0
     ): IntArray {
         require(referencePixels.size == totalPixels)
         val span = maxTimestampMs.coerceAtLeast(1L).toFloat()
+        val visible = if (isolateDiffOnly) {
+            PixelDiffEngine.buildBufferedMask(cumulativeMask, width, height, bufferPx)
+        } else null
+
         for (i in 0 until totalPixels) {
             val base = referencePixels[i]
             val r = (base ushr 16) and 0xFF
@@ -98,10 +115,21 @@ class CumulativeChangeMap(
             val b = base and 0xFF
 
             if (cumulativeMask[i].toInt() == 0) {
-                val dr = (r * 0.45f).roundToInt()
-                val dg = (g * 0.45f).roundToInt()
-                val db = (b * 0.45f).roundToInt()
-                outPixels[i] = (0xFF shl 24) or (dr shl 16) or (dg shl 8) or db
+                if (visible != null) {
+                    if (!visible[i]) {
+                        outPixels[i] = 0xFF000000.toInt()
+                    } else {
+                        val br = (r * 0.90f).roundToInt()
+                        val bg = (g * 0.90f).roundToInt()
+                        val bb = (b * 0.90f).roundToInt()
+                        outPixels[i] = (0xFF shl 24) or (br shl 16) or (bg shl 8) or bb
+                    }
+                } else {
+                    val dr = (r * 0.45f).roundToInt()
+                    val dg = (g * 0.45f).roundToInt()
+                    val db = (b * 0.45f).roundToInt()
+                    outPixels[i] = (0xFF shl 24) or (dr shl 16) or (dg shl 8) or db
+                }
             } else {
                 val ts = firstDetectionTimestampMs[i].coerceAtLeast(0L)
                 val t = (ts / span).coerceIn(0f, 1f)

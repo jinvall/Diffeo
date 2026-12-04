@@ -445,4 +445,68 @@ class PixelDiffEngineTest {
         assertTrue(artifacts.stats.changedPixels > 0)
         assertTrue(artifacts.stats.detectedRegionCount >= 1)
     }
+
+    @Test
+    fun `diff-only isolation blacks out background and honors adjustable buffer around changed pixels`() {
+        val w = 25
+        val h = 25
+        val ref = solidBuffer(w, h, 100, 120, 140)
+        val comp = solidBuffer(w, h, 100, 120, 140)
+        // Single changed pixel at center (12, 12)
+        val cx = 12
+        val cy = 12
+        comp.pixels[cy * w + cx] = argb(255, 40, 40)
+
+        val diff = PixelDiffEngine.compare(ref, comp, threshold = 25)
+        assertEquals(1, diff.changedPixels)
+
+        // With buffer = 0: ONLY (12, 12) is visible
+        val mask0 = PixelDiffEngine.buildBufferedMask(diff.binaryMask, w, h, bufferPx = 0)
+        assertTrue(mask0[cy * w + cx])
+        assertFalse(mask0[cy * w + (cx + 1)])
+
+        // With buffer = 2: orthogonal neighbor (14, 12) is inside buffer, far corner (0, 0) & diagonal 2px (14, 14) are outside
+        val mask2 = PixelDiffEngine.buildBufferedMask(diff.binaryMask, w, h, bufferPx = 2)
+        assertTrue(mask2[cy * w + cx])
+        assertTrue(mask2[cy * w + (cx + 2)])
+        assertTrue(mask2[(cy + 1) * w + (cx + 1)]) // diagonal 1px (~1.41 <= 2)
+        assertFalse(mask2[(cy + 2) * w + (cx + 2)]) // diagonal 2px (~2.83 > 2)
+        assertFalse(mask2[0])
+
+        val isolatedOverlay = PixelDiffEngine.renderColorOverlayPixels(
+            comparisonPixels = comp.pixels,
+            rawDiffValues = diff.rawDiffValues,
+            binaryMask = diff.binaryMask,
+            gainMultiplier = 1,
+            width = w,
+            height = h,
+            isolateDiffOnly = true,
+            bufferPx = 2
+        )
+        assertEquals(0xFF000000.toInt(), isolatedOverlay[0])
+        assertTrue(isolatedOverlay[cy * w + (cx + 2)] != 0xFF000000.toInt())
+        assertTrue(isolatedOverlay[cy * w + cx] != 0xFF000000.toInt())
+
+        val isolatedComp = PixelDiffEngine.renderComparisonIsolatedPixels(
+            comparisonPixels = comp.pixels,
+            binaryMask = diff.binaryMask,
+            width = w,
+            height = h,
+            isolateDiffOnly = true,
+            bufferPx = 2
+        )
+        assertEquals(0xFF000000.toInt(), isolatedComp[0])
+        assertEquals(comp.pixels[cy * w + (cx + 2)], isolatedComp[cy * w + (cx + 2)])
+
+        val cumMap = CumulativeChangeMap(w, h)
+        cumMap.accumulate(diff.binaryMask, 1000L)
+        val cumIsolated = cumMap.renderCumulativeOverlayPixels(
+            referencePixels = ref.pixels,
+            maxTimestampMs = 1000L,
+            isolateDiffOnly = true,
+            bufferPx = 2
+        )
+        assertEquals(0xFF000000.toInt(), cumIsolated[0])
+        assertTrue(cumIsolated[cy * w + (cx + 2)] != 0xFF000000.toInt())
+    }
 }

@@ -290,6 +290,10 @@ class ExportEngine(
     suspend fun exportAnnotatedVideoToUri(
         run: AnalysisRunDetail,
         destUri: Uri,
+        isolateDiffOnly: Boolean = false,
+        diffBufferPx: Int = 0,
+        gainMultiplier: Int = 1,
+        onlyChangedFrames: Boolean = false,
         onProgress: (Float) -> Unit = {}
     ): Result<Unit> = withContext(Dispatchers.Default) {
         runCatching {
@@ -373,7 +377,11 @@ class ExportEngine(
                     textSize = 22f
                 }
 
-                val framesToRender = if (run.frames.isNotEmpty()) run.frames else emptyList()
+                val framesToRender = if (onlyChangedFrames) {
+                    run.frames.filter { it.changedPixels > 0 }
+                } else {
+                    run.frames
+                }
                 val totalCount = framesToRender.size.coerceAtLeast(1)
                 val compUri = Uri.parse(run.comparisonVideo.uriString)
                 val refRect = Rect(0, hudHeight, singleW, hudHeight + singleH)
@@ -395,8 +403,12 @@ class ExportEngine(
                             comparisonPixels = processed.normalizedComparison.pixels,
                             rawDiffValues = processed.diffResult.rawDiffValues,
                             binaryMask = processed.diffResult.binaryMask,
-                            gainMultiplier = 1,
-                            outPixels = overlayPixels
+                            gainMultiplier = gainMultiplier,
+                            outPixels = overlayPixels,
+                            width = refBuffer.width,
+                            height = refBuffer.height,
+                            isolateDiffOnly = isolateDiffOnly,
+                            bufferPx = diffBufferPx
                         )
                         if (run.settings.regionMode != com.example.domain.model.AnalysisRegionMode.FULL_FRAME) {
                             RoiMaskHelper.drawSettingsShapeBorders(
@@ -411,8 +423,9 @@ class ExportEngine(
                         val canvas: Canvas = inputSurface.lockCanvas(null)
                         try {
                             canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), bgPaint)
+                            val isoSuffix = if (isolateDiffOnly) "  •  DIFF ONLY (+${diffBufferPx}px)" else ""
                             canvas.drawText(
-                                "REF ${FormatUtils.formatTimestampMs(run.referenceTimestampMs)}  |  COMP ${FormatUtils.formatTimestampMs(frameStats.timestampMs)}",
+                                "REF ${FormatUtils.formatTimestampMs(run.referenceTimestampMs)}  |  COMP ${FormatUtils.formatTimestampMs(frameStats.timestampMs)}$isoSuffix",
                                 16f,
                                 28f,
                                 textPaint

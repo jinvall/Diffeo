@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.0] - 2026-12-03
+### Added
+- **Diff Playback & Changed-Frames Control (`ResultsScreen`, `MainViewModel`):** Added Play/Pause, Prev/Next step, timeline scrubber, speed selector (`2 / 4 / 8 fps`), and `Changed Frames Only` filtering right below the inspection viewport while preserving zoom/pan across frame changes (`ZoomableImageViewport`).
+- **Diff Pixels Only Isolation & Adjustable Buffer (`0–40 px`):** Added O(W×H) Chamfer `(2,3)` distance dilation (`PixelDiffEngine.buildBufferedMask`) and `Diff Pixels Only` + `Buffer Around Changed Pixels` controls in `ResultsScreen`, `SettingsScreen`, `CumulativeChangeMap`, and `ExportEngine` MP4 video exports.
+- **Additional Tests:** Expanded suite to 25 passing unit & Robolectric tests.
+
 ## [1.2.0] - 2026-12-03
 ### Added
 - **Optional Single-Video Source Mode:** Users can toggle **Single Video Scan** vs **Two Videos** in Workspace or Settings to compare a locked baseline frame against all frames in a single video without requiring a second recording.

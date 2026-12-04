@@ -173,7 +173,9 @@ data class ComparisonSettings(
     val secondaryRoi: NormalizedRect = NormalizedRect(0.52f, 0.25f, 0.80f, 0.75f),
     val enableSubPixelTracking: Boolean = true,
     val microMotionThresholdPx: Float = 0.25f,
-    val useNativeResolutionForRoi: Boolean = true
+    val useNativeResolutionForRoi: Boolean = true,
+    val isolateDiffPixelsOnly: Boolean = false,
+    val diffDisplayBufferPx: Int = 6
 ) {
     fun clamped(): ComparisonSettings = copy(
         threshold = threshold.coerceIn(0, 255),
@@ -183,7 +185,8 @@ data class ComparisonSettings(
         maxAnalysisDimension = maxAnalysisDimension.coerceIn(240, 3840),
         primaryRoi = primaryRoi.clamped(),
         secondaryRoi = secondaryRoi.clamped(),
-        microMotionThresholdPx = microMotionThresholdPx.coerceIn(0.05f, 5.0f)
+        microMotionThresholdPx = microMotionThresholdPx.coerceIn(0.05f, 5.0f),
+        diffDisplayBufferPx = diffDisplayBufferPx.coerceIn(0, 40)
     )
 }
 

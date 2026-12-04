@@ -43,6 +43,8 @@ class SettingsDataStore(private val context: Context) {
         val SUBPIXEL_TRACKING = booleanPreferencesKey("subpixel_tracking")
         val MICRO_MOTION_THRESHOLD_PX = floatPreferencesKey("micro_motion_threshold_px")
         val NATIVE_RES_FOR_ROI = booleanPreferencesKey("native_res_for_roi")
+        val ISOLATE_DIFF_PIXELS_ONLY = booleanPreferencesKey("isolate_diff_pixels_only")
+        val DIFF_DISPLAY_BUFFER_PX = intPreferencesKey("diff_display_buffer_px")
     }
 
     val settingsFlow: Flow<ComparisonSettings> = context.settingsDataStore.data.map { prefs ->
@@ -68,6 +70,8 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.SUBPIXEL_TRACKING] = updated.enableSubPixelTracking
             prefs[Keys.MICRO_MOTION_THRESHOLD_PX] = updated.microMotionThresholdPx
             prefs[Keys.NATIVE_RES_FOR_ROI] = updated.useNativeResolutionForRoi
+            prefs[Keys.ISOLATE_DIFF_PIXELS_ONLY] = updated.isolateDiffPixelsOnly
+            prefs[Keys.DIFF_DISPLAY_BUFFER_PX] = updated.diffDisplayBufferPx
         }
     }
 
@@ -90,7 +94,9 @@ class SettingsDataStore(private val context: Context) {
             secondaryRoi = decodeRect(prefs[Keys.SECONDARY_ROI]) ?: NormalizedRect(0.52f, 0.25f, 0.80f, 0.75f),
             enableSubPixelTracking = prefs[Keys.SUBPIXEL_TRACKING] ?: true,
             microMotionThresholdPx = prefs[Keys.MICRO_MOTION_THRESHOLD_PX] ?: 0.25f,
-            useNativeResolutionForRoi = prefs[Keys.NATIVE_RES_FOR_ROI] ?: true
+            useNativeResolutionForRoi = prefs[Keys.NATIVE_RES_FOR_ROI] ?: true,
+            isolateDiffPixelsOnly = prefs[Keys.ISOLATE_DIFF_PIXELS_ONLY] ?: false,
+            diffDisplayBufferPx = prefs[Keys.DIFF_DISPLAY_BUFFER_PX] ?: 6
         ).clamped()
     }
 
