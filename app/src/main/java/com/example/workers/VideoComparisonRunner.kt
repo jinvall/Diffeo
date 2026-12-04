@@ -16,6 +16,7 @@ import com.example.processing.CumulativeChangeMap
 import com.example.processing.DimensionNormalizer
 import com.example.processing.FrameComparisonPipeline
 import com.example.processing.PixelBuffer
+import com.example.processing.RoiMaskHelper
 import com.example.storage.ArtifactStorage
 import kotlinx.coroutines.CancellationException
 import java.io.File
@@ -371,17 +372,8 @@ class VideoComparisonRunner(
         )
     }
 
-    private fun computeEvaluatedPixelCount(w: Int, h: Int, settings: ComparisonSettings): Int {
-        if (w <= 0 || h <= 0) return 1
-        return when (settings.regionMode) {
-            AnalysisRegionMode.FULL_FRAME -> w * h
-            AnalysisRegionMode.SINGLE_ROI -> settings.primaryRoi.toPixelBounds(w, h).pixelCount
-            AnalysisRegionMode.DUAL_JOINT_ROI -> (
-                settings.primaryRoi.toPixelBounds(w, h).pixelCount +
-                    settings.secondaryRoi.toPixelBounds(w, h).pixelCount
-                ).coerceAtMost(w * h)
-        }
-    }
+    private fun computeEvaluatedPixelCount(w: Int, h: Int, settings: ComparisonSettings): Int =
+        RoiMaskHelper.computeEvaluatedPixelCount(w, h, settings)
 
     private fun computeEstimatedTotalFrames(
         comparisonVideo: VideoMetadata,

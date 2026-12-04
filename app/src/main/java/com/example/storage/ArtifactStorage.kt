@@ -7,7 +7,7 @@ import com.example.domain.model.AnalysisRegionMode
 import com.example.domain.model.ComparisonSettings
 import com.example.processing.CumulativeChangeMap
 import com.example.processing.PixelBuffer
-import com.example.processing.PixelDiffEngine
+import com.example.processing.RoiMaskHelper
 import java.io.File
 import java.io.FileOutputStream
 
@@ -61,14 +61,11 @@ class ArtifactStorage(private val context: Context) {
 
         val overlayPixels = map.renderCumulativeOverlayPixels(referencePixels, maxTimestampMs)
         if (settings != null && settings.regionMode != AnalysisRegionMode.FULL_FRAME) {
-            PixelDiffEngine.drawRoiBorders(
+            RoiMaskHelper.drawSettingsShapeBorders(
                 pixels = overlayPixels,
                 width = map.width,
                 height = map.height,
-                primaryRoi = settings.primaryRoi.toPixelBounds(map.width, map.height),
-                secondaryRoi = if (settings.regionMode == AnalysisRegionMode.DUAL_JOINT_ROI) {
-                    settings.secondaryRoi.toPixelBounds(map.width, map.height)
-                } else null
+                settings = settings
             )
         }
         val overlayBmp = PixelBuffer(

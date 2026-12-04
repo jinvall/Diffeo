@@ -74,10 +74,12 @@ class ExportAndFormatTest {
             analysisWidth = 640,
             analysisHeight = 360,
             settings = ComparisonSettings(
+                useSingleVideoSource = true,
                 threshold = 30,
                 scanEveryFrame = false,
                 samplingIntervalMs = 500L,
                 regionMode = AnalysisRegionMode.DUAL_JOINT_ROI,
+                primaryRoi = com.example.domain.model.NormalizedRect(0.15f, 0.2f, 0.45f, 0.8f, com.example.domain.model.RoiShapeType.ELLIPSE),
                 microMotionThresholdPx = 0.25f
             ),
             summary = CumulativeChangeSummary(
@@ -132,7 +134,9 @@ class ExportAndFormatTest {
         assertTrue(csv.contains("# Reference Video,ref_cam.mp4"))
         assertTrue(csv.contains("# Comparison Video,comp_cam.mp4"))
         assertTrue(csv.contains("# Threshold,30"))
+        assertTrue(csv.contains("# Single Video Source,true"))
         assertTrue(csv.contains("# Region Mode,Joint (A vs B)"))
+        assertTrue(csv.contains("# Region Shape,Circle / Oval"))
         assertTrue(csv.contains("relative_joint_mag_px,micro_movement_detected"))
         assertTrue(csv.contains("# Frames Analyzed,2"))
         assertTrue(csv.contains("# Frames Skipped,10"))

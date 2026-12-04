@@ -214,9 +214,22 @@ fun SettingsScreen(
             // Micro-Movement & ROI Precision
             item {
                 SettingCard(
-                    title = "Micro-Movement & ROI Precision",
-                    explanation = "Tracks sub-pixel displacement within selected regions or across two sides of a butt joint (Zone A vs Zone B) to isolate piece-to-piece movement from camera shake."
+                    title = "Micro-Movement, Single-Video & ROI Shapes",
+                    explanation = "Optionally scan within a single video source and pick Crop/Box, Circle/Oval, or Freehand Rope shapes across a butt joint (Zone A vs Zone B)."
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Single-Video Source Mode", style = MaterialTheme.typography.titleSmall)
+                        Switch(
+                            checked = settings.useSingleVideoSource,
+                            onCheckedChange = { checked -> onUpdateSettings { it.copy(useSingleVideoSource = checked) } },
+                            modifier = Modifier.testTag("settings_single_video_switch")
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         com.example.domain.model.AnalysisRegionMode.entries.forEach { mode ->
                             FilterChip(
@@ -224,6 +237,24 @@ fun SettingsScreen(
                                 onClick = { onUpdateSettings { it.copy(regionMode = mode) } },
                                 label = { Text(mode.label) },
                                 modifier = Modifier.testTag("settings_roi_mode_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        com.example.domain.model.RoiShapeType.entries.forEach { shape ->
+                            FilterChip(
+                                selected = settings.primaryRoi.shapeType == shape,
+                                onClick = {
+                                    onUpdateSettings { s ->
+                                        s.copy(
+                                            primaryRoi = s.primaryRoi.copy(shapeType = shape),
+                                            secondaryRoi = s.secondaryRoi.copy(shapeType = shape)
+                                        )
+                                    }
+                                },
+                                label = { Text(shape.label) },
+                                modifier = Modifier.testTag("settings_roi_shape_${shape.name.lowercase()}")
                             )
                         }
                     }

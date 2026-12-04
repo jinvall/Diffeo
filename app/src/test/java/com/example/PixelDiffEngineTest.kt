@@ -4,14 +4,17 @@ import com.example.alignment.ImageAligner
 import com.example.alignment.MicroMotionAnalyzer
 import com.example.domain.model.AnalysisRegionMode
 import com.example.domain.model.ComparisonSettings
+import com.example.domain.model.NormalizedPoint
 import com.example.domain.model.NormalizedRect
 import com.example.domain.model.PixelBounds
+import com.example.domain.model.RoiShapeType
 import com.example.processing.CumulativeChangeMap
 import com.example.processing.DimensionNormalizer
 import com.example.processing.FrameComparisonPipeline
 import com.example.processing.PixelBuffer
 import com.example.processing.PixelDiffEngine
 import com.example.processing.RegionDetector
+import com.example.processing.RoiMaskHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -333,6 +336,94 @@ class PixelDiffEngineTest {
         assertTrue(slipStats!!.microMovementDetected)
         assertEquals(jointSlipDx, slipStats.relativeShiftDx ?: 0f, 0.10f)
         assertTrue((slipStats.relativeMagnitudePx ?: 0f) >= 0.35f)
+    }
+
+    @Test
+    fun `ellipse and freehand rope polygon masks isolate pixel diff strictly inside drawn shape`() {
+        val w = 100
+        val h = 100
+        val ref = solidBuffer(w, h, 80, 80, 80)
+        val comp = solidBuffer(w, h, 80, 80, 80)
+
+        // Corner pixel inside bounding box [20..80]x[20..80] yet OUTSIDE centered circle/ellipse
+        comp.pixels[21 * w + 21] = argb(255, 0, 0)
+        // Center pixel INSIDE circle/ellipse
+        comp.pixels[50 * w + 50] = argb(255, 0, 0)
+
+        val circleRoi = NormalizedRect(0.20f, 0.20f, 0.80f, 0.80f, RoiShapeType.ELLIPSE)
+        val circleMask = RoiMaskHelper.buildMaskForRect(circleRoi, w, h)
+        val circleDiff = PixelDiffEngine.compare(ref, comp, threshold = 25, roiMask = circleMask)
+
+        assertEquals(1, circleDiff.changedPixels)
+        assertEquals(0, circleDiff.binaryMask[21 * w + 21].toInt())
+        assertEquals(1, circleDiff.binaryMask[50 * w + 50].toInt())
+        assertTrue(circleDiff.totalPixels < (60 * 60))
+
+        // Triangle freehand rope in top-left quadrant: vertices (0.10,0.10), (0.50,0.10), (0.10,0.50)
+        val ropeRoi = NormalizedRect.fromPolygon(
+            listOf(
+                NormalizedPoint(0.10f, 0.10f),
+                NormalizedPoint(0.50f, 0.10f),
+                NormalizedPoint(0.10f, 0.50f)
+            )
+        )
+        val ropeComp = solidBuffer(w, h, 80, 80, 80)
+        ropeComp.pixels[18 * w + 18] = argb(255, 0, 0) // inside triangle
+        ropeComp.pixels[45 * w + 45] = argb(255, 0, 0) // inside bounding box, outside triangle hypotenuse
+        val ropeMask = RoiMaskHelper.buildMaskForRect(ropeRoi, w, h)
+        val ropeDiff = PixelDiffEngine.compare(ref, ropeComp, threshold = 25, roiMask = ropeMask)
+
+        assertEquals(1, ropeDiff.changedPixels)
+        assertEquals(1, ropeDiff.binaryMask[18 * w + 18].toInt())
+        assertEquals(0, ropeDiff.binaryMask[45 * w + 45].toInt())
+    }
+
+    @Test
+    fun `freehand rope dual joint ignores noisy distraction outside polygon rope`() {
+        val w = 120
+        val h = 80
+        val refPx = IntArray(w * h) { idx ->
+            val v = smoothTextureValue((idx % w).toFloat(), (idx / w).toFloat())
+            argb(v, v, v)
+        }
+        val ref = PixelBuffer(w, h, refPx)
+
+        // Polygon A covers left diamond; Polygon B covers right diamond; corner distraction outside diamond
+        val polyA = NormalizedRect.fromPolygon(
+            listOf(
+                NormalizedPoint(0.25f, 0.15f),
+                NormalizedPoint(0.45f, 0.50f),
+                NormalizedPoint(0.25f, 0.85f),
+                NormalizedPoint(0.05f, 0.50f)
+            )
+        )
+        val polyB = NormalizedRect.fromPolygon(
+            listOf(
+                NormalizedPoint(0.75f, 0.15f),
+                NormalizedPoint(0.95f, 0.50f),
+                NormalizedPoint(0.75f, 0.85f),
+                NormalizedPoint(0.55f, 0.50f)
+            )
+        )
+        val slip = 0.40f
+        val compPx = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            val dx = if (x >= w / 2) slip else 0f
+            val v = smoothTextureValue(x - dx, y.toFloat())
+            argb(v, v, v)
+        }
+        val settings = ComparisonSettings(
+            regionMode = AnalysisRegionMode.DUAL_JOINT_ROI,
+            primaryRoi = polyA,
+            secondaryRoi = polyB,
+            enableSubPixelTracking = true,
+            microMotionThresholdPx = 0.25f
+        )
+        val stats = MicroMotionAnalyzer.analyze(ref, PixelBuffer(w, h, compPx), settings)
+        assertNotNull(stats)
+        assertTrue(stats!!.microMovementDetected)
+        assertEquals(slip, stats.relativeShiftDx ?: 0f, 0.10f)
     }
 
     @Test

@@ -22,6 +22,7 @@ import com.example.processing.DimensionNormalizer
 import com.example.processing.FrameComparisonPipeline
 import com.example.processing.PixelBuffer
 import com.example.processing.PixelDiffEngine
+import com.example.processing.RoiMaskHelper
 import com.example.reporting.ExportEngine
 import com.example.storage.ArtifactStorage
 import com.example.utils.FormatUtils
@@ -251,8 +252,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startComparison(onRunCreated: (Long) -> Unit = {}) {
         val state = _workspace.value
         val ref = state.referenceVideo
-        val comp = state.comparisonVideo
         val refTs = state.confirmedReferenceTimestampMs
+        val currentSettings = settings.value
+        val comp = if (currentSettings.useSingleVideoSource) ref else state.comparisonVideo
 
         if (ref == null || !ref.isSupported) {
             _workspace.update { it.copy(errorMessage = "Please select a valid reference video.") }
@@ -263,12 +265,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (comp == null || !comp.isSupported) {
-            _workspace.update { it.copy(errorMessage = "Please select a valid comparison video.") }
+            _workspace.update { it.copy(errorMessage = "Please select a valid comparison video (or enable Single-Video Mode).") }
             return
         }
 
-        val currentSettings = settings.value
-        val name = state.analysisName.ifBlank { buildDefaultAnalysisName(ref.displayName, comp.displayName) }
+        val name = state.analysisName.ifBlank {
+            if (currentSettings.useSingleVideoSource) {
+                "${ref.displayName.substringBeforeLast('.').take(20)} (Single-Video)"
+            } else {
+                buildDefaultAnalysisName(ref.displayName, comp.displayName)
+            }
+        }
 
         viewModelScope.launch {
             val effectiveMaxDim = if (currentSettings.regionMode != AnalysisRegionMode.FULL_FRAME && currentSettings.useNativeResolutionForRoi) {
@@ -552,12 +559,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     gain
                 )
                 if (run.settings.regionMode != AnalysisRegionMode.FULL_FRAME) {
-                    val primary = run.settings.primaryRoi.toPixelBounds(refBuffer.width, refBuffer.height)
-                    val secondary = if (run.settings.regionMode == AnalysisRegionMode.DUAL_JOINT_ROI) {
-                        run.settings.secondaryRoi.toPixelBounds(refBuffer.width, refBuffer.height)
-                    } else null
-                    PixelDiffEngine.drawRoiBorders(absPixels, refBuffer.width, refBuffer.height, primary, secondary)
-                    PixelDiffEngine.drawRoiBorders(overlayPixels, refBuffer.width, refBuffer.height, primary, secondary)
+                    RoiMaskHelper.drawSettingsShapeBorders(absPixels, refBuffer.width, refBuffer.height, run.settings)
+                    RoiMaskHelper.drawSettingsShapeBorders(overlayPixels, refBuffer.width, refBuffer.height, run.settings)
                 }
 
                 QuadBitmaps(

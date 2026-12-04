@@ -25,12 +25,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.TableChart
-import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -198,8 +198,10 @@ fun ResultsScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val srcLabel = if (run.settings.useSingleVideoSource) "Single Video" else "Two Videos"
+                        val shapeInfo = if (run.settings.regionMode != AnalysisRegionMode.FULL_FRAME) " (${run.settings.primaryRoi.shapeType.label})" else ""
                         Text(
-                            text = "${run.settings.regionMode.label} • ${if (run.settings.scanEveryFrame) "Exhaustive" else "Sampled"} • Thr > ${run.settings.threshold} • ${run.analysisWidth}×${run.analysisHeight}",
+                            text = "$srcLabel • ${run.settings.regionMode.label}$shapeInfo • ${if (run.settings.scanEveryFrame) "Exhaustive" else "Sampled"} • Thr > ${run.settings.threshold} • ${run.analysisWidth}×${run.analysisHeight}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -360,7 +362,7 @@ fun ResultsScreen(
                             if (peakFrame != null) {
                                 AssistChip(
                                     onClick = { onSelectFrame(peakFrame) },
-                                    leadingIcon = { Icon(Icons.Filled.TrendingUp, contentDescription = null) },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null) },
                                     label = { Text("Peak @ ${FormatUtils.formatTimestampMs(peakFrame.timestampMs)}") }
                                 )
                             }
@@ -489,7 +491,7 @@ fun ResultsScreen(
                             FilterChip(
                                 selected = state.showMicroMotionOnly,
                                 onClick = onToggleMicroMotionOnly,
-                                leadingIcon = { Icon(Icons.Filled.TrendingUp, contentDescription = null) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null) },
                                 label = { Text("Micro-Motion") },
                                 modifier = Modifier.testTag("micro_motion_filter_chip")
                             )
@@ -754,7 +756,7 @@ private fun MicroMotionTelemetryCard(
             if (onJumpToPeakMicro != null && peakTimestampMs != null) {
                 AssistChip(
                     onClick = onJumpToPeakMicro,
-                    leadingIcon = { Icon(Icons.Filled.TrendingUp, contentDescription = null) },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null) },
                     label = {
                         Text(
                             "Peak Micro-Motion ${String.format(java.util.Locale.US, "%.2f px", peakMicroPx)} @ ${FormatUtils.formatTimestampMs(peakTimestampMs)}"

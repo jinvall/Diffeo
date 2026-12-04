@@ -58,7 +58,16 @@ class ExampleRobolectricTest {
     fun `ui navigation across workspace inspector history and settings works`() {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("select_reference_video_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("workspace_list")
+            .performScrollToNode(hasTestTag("select_comparison_video_button"))
         composeTestRule.onNodeWithTag("select_comparison_video_button").assertIsDisplayed()
+        // Toggle Single Video Scan mode and confirm switch works cleanly
+        composeTestRule.onNodeWithTag("workspace_list")
+            .performScrollToNode(hasTestTag("source_mode_single_chip"))
+        composeTestRule.onNodeWithTag("source_mode_single_chip").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("source_mode_dual_chip").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("workspace_list")
             .performScrollToNode(hasTestTag("roi_mode_dual_joint_roi"))
         composeTestRule.onNodeWithTag("roi_mode_dual_joint_roi").performClick()

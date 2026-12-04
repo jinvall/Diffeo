@@ -34,6 +34,8 @@ class FrameComparisonPipeline(
     private val binaryMaskBuffer = ByteArray(totalPixels)
     private val regionDetector = RegionDetector(width, height)
 
+    private val combinedRoiMask: BooleanArray? = RoiMaskHelper.buildCombinedMask(settings, width, height)
+
     val activeRegions: List<PixelBounds>? = when (settings.regionMode) {
         AnalysisRegionMode.FULL_FRAME -> null
         AnalysisRegionMode.SINGLE_ROI -> listOf(settings.primaryRoi.toPixelBounds(width, height))
@@ -88,12 +90,13 @@ class FrameComparisonPipeline(
             settings = settings
         )
 
-        // 5. Calculate absolute pixel differences & threshold mask (scoped to ROI when selected)
+        // 5. Calculate absolute pixel differences & threshold mask (scoped to ROI shape when selected)
         val diffResult = PixelDiffEngine.compare(
             reference = referenceBuffer,
             comparison = preparedFrame,
             threshold = settings.threshold,
             activeRegions = activeRegions,
+            roiMask = combinedRoiMask,
             reuseRawDiff = rawDiffBuffer,
             reuseBinaryMask = binaryMaskBuffer
         )

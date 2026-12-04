@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.0] - 2026-12-03
+### Added
+- **Optional Single-Video Source Mode:** Users can toggle **Single Video Scan** vs **Two Videos** in Workspace or Settings to compare a locked baseline frame against all frames in a single video without requiring a second recording.
+- **Shape & Freehand Rope ROI Selection:** Added `RoiShapeType` (**Crop / Box**, **Circle / Oval**, and **Freehand Rope**) plus `RoiMaskHelper` rasterization so pixel diffs, cumulative maps, ZNCC sub-pixel tracking, overlays, and MP4 exports evaluate and outline only pixels inside the selected box, oval, or finger-drawn rope loop.
+- **Additional Automated Tests:** Expanded suite to 23 passing unit & Robolectric tests.
+
 ## [1.1.0] - 2026-12-03
 ### Added
 - **Region-of-Interest (ROI) & Butt-Joint Micro-Movement Mode:** Added `FULL_FRAME`, `SINGLE_ROI`, and `DUAL_JOINT_ROI` (`Joint (A vs B)`) modes in `WorkspaceScreen` and `SettingsScreen`.

@@ -19,6 +19,7 @@ import com.example.processing.CumulativeChangeMap
 import com.example.processing.FrameComparisonPipeline
 import com.example.processing.PixelBuffer
 import com.example.processing.PixelDiffEngine
+import com.example.processing.RoiMaskHelper
 import com.example.storage.ArtifactStorage
 import com.example.utils.FormatUtils
 import kotlinx.coroutines.Dispatchers
@@ -107,7 +108,9 @@ class ExportEngine(
         sb.appendLine("# Brightness Normalization,${run.settings.enableBrightnessNormalization}")
         sb.appendLine("# Image Alignment,${run.settings.enableImageAlignment}")
         sb.appendLine("# Min Region Size Px,${run.settings.minRegionSizePixels}")
+        sb.appendLine("# Single Video Source,${run.settings.useSingleVideoSource}")
         sb.appendLine("# Region Mode,${run.settings.regionMode.label}")
+        sb.appendLine("# Region Shape,${run.settings.primaryRoi.shapeType.label}")
         sb.appendLine("# Sub-Pixel Tracking,${run.settings.enableSubPixelTracking}")
         sb.appendLine("# Micro-Motion Alert Threshold Px,${run.settings.microMotionThresholdPx}")
         sb.appendLine("# Peak Micro-Motion Px,${String.format(java.util.Locale.US, "%.3f", run.summary.peakMicroMotionPx)}")
@@ -396,16 +399,11 @@ class ExportEngine(
                             outPixels = overlayPixels
                         )
                         if (run.settings.regionMode != com.example.domain.model.AnalysisRegionMode.FULL_FRAME) {
-                            val primary = run.settings.primaryRoi.toPixelBounds(refBuffer.width, refBuffer.height)
-                            val secondary = if (run.settings.regionMode == com.example.domain.model.AnalysisRegionMode.DUAL_JOINT_ROI) {
-                                run.settings.secondaryRoi.toPixelBounds(refBuffer.width, refBuffer.height)
-                            } else null
-                            PixelDiffEngine.drawRoiBorders(
-                                overlayPixels,
-                                refBuffer.width,
-                                refBuffer.height,
-                                primary,
-                                secondary
+                            RoiMaskHelper.drawSettingsShapeBorders(
+                                pixels = overlayPixels,
+                                width = refBuffer.width,
+                                height = refBuffer.height,
+                                settings = run.settings
                             )
                         }
                         overlayBmp.setPixels(overlayPixels, 0, refBuffer.width, 0, 0, refBuffer.width, refBuffer.height)

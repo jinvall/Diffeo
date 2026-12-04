@@ -15,12 +15,20 @@ import com.example.domain.model.ComparisonSettings
 import com.example.domain.model.NormalizedRect
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "comparison_settings")
 
 class SettingsDataStore(private val context: Context) {
 
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
     private object Keys {
+        val SINGLE_VIDEO_SOURCE = booleanPreferencesKey("single_video_source")
         val THRESHOLD = intPreferencesKey("threshold")
         val SCAN_EVERY_FRAME = booleanPreferencesKey("scan_every_frame")
         val SAMPLING_INTERVAL_MS = longPreferencesKey("sampling_interval_ms")
@@ -45,6 +53,7 @@ class SettingsDataStore(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             val current = fromPrefs(prefs)
             val updated = transform(current).clamped()
+            prefs[Keys.SINGLE_VIDEO_SOURCE] = updated.useSingleVideoSource
             prefs[Keys.THRESHOLD] = updated.threshold
             prefs[Keys.SCAN_EVERY_FRAME] = updated.scanEveryFrame
             prefs[Keys.SAMPLING_INTERVAL_MS] = updated.samplingIntervalMs
@@ -67,6 +76,7 @@ class SettingsDataStore(private val context: Context) {
             runCatching { AnalysisRegionMode.valueOf(it) }.getOrNull()
         } ?: AnalysisRegionMode.FULL_FRAME
         return ComparisonSettings(
+            useSingleVideoSource = prefs[Keys.SINGLE_VIDEO_SOURCE] ?: false,
             threshold = prefs[Keys.THRESHOLD] ?: 25,
             scanEveryFrame = prefs[Keys.SCAN_EVERY_FRAME] ?: true,
             samplingIntervalMs = prefs[Keys.SAMPLING_INTERVAL_MS] ?: 500L,
@@ -84,10 +94,13 @@ class SettingsDataStore(private val context: Context) {
         ).clamped()
     }
 
-    private fun encodeRect(r: NormalizedRect): String = "${r.left},${r.top},${r.right},${r.bottom}"
+    private fun encodeRect(r: NormalizedRect): String = json.encodeToString(r)
 
     private fun decodeRect(raw: String?): NormalizedRect? {
         if (raw.isNullOrBlank()) return null
+        if (raw.trimStart().startsWith("{")) {
+            return runCatching { json.decodeFromString<NormalizedRect>(raw).clamped() }.getOrNull()
+        }
         val parts = raw.split(",")
         if (parts.size != 4) return null
         val l = parts[0].toFloatOrNull() ?: return null

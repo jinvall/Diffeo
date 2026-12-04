@@ -13,9 +13,10 @@
 - [x] WorkManager background runner (`VideoComparisonRunner.kt`, `VideoComparisonWorker.kt`, `AnalysisControlBus.kt`)
 - [x] SAF export engine for PNG, annotated MP4 video, CSV, JSON, and HTML (`ExportEngine.kt`)
 - [x] Adaptive Compose UI (`WorkspaceScreen.kt`, `ResultsScreen.kt`, `HistoryScreen.kt`, `SettingsScreen.kt`, `ZoomableImageViewport.kt`, `ReferenceVideoPreview.kt`)
-- [x] Interactive ROI selection (`Full Frame`, `Selected Region`, `Joint (A vs B)`) with drag/resize overlay and joint split presets (`RoiSelectorOverlay.kt`)
+- [x] Interactive ROI selection (`Full Frame`, `Selected Region`, `Joint (A vs B)`) with `Crop / Box`, `Circle / Oval`, and finger-drawn `Freehand Rope` shapes (`RoiSelectorOverlay.kt`, `RoiMaskHelper.kt`)
+- [x] Optional Single-Video Source scan mode alongside Two-Video comparison (`WorkspaceScreen.kt`, `SettingsScreen.kt`, `VideoComparisonRunner.kt`)
 - [x] Sub-pixel bilinear ZNCC micro-motion & dual butt-joint relative slip detector (`MicroMotionAnalyzer.kt`)
-- [x] Automated unit and Robolectric tests (21 passing tests in `PixelDiffEngineTest.kt`, `ExportAndFormatTest.kt`, `ExampleRobolectricTest.kt`, `ExampleUnitTest.kt`)
+- [x] Automated unit and Robolectric tests (23 passing tests in `PixelDiffEngineTest.kt`, `ExportAndFormatTest.kt`, `ExampleRobolectricTest.kt`, `ExampleUnitTest.kt`)
 - [x] Debug APK compilation (`app/build/outputs/apk/debug/app-debug.apk`)
 - [x] Documentation (`README.md`, `OVERVIEW.md`, `TODO.md`, `CHANGELOG.md`)
 

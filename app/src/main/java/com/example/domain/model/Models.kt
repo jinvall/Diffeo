@@ -25,18 +25,38 @@ enum class AnalysisRegionMode(val label: String) {
 }
 
 @Serializable
+enum class RoiShapeType(val label: String) {
+    RECTANGLE("Crop / Box"),
+    ELLIPSE("Circle / Oval"),
+    POLYGON_ROPE("Freehand Rope")
+}
+
+@Serializable
+data class NormalizedPoint(
+    val x: Float,
+    val y: Float
+)
+
+@Serializable
 data class NormalizedRect(
     val left: Float = 0.2f,
     val top: Float = 0.2f,
     val right: Float = 0.8f,
-    val bottom: Float = 0.8f
+    val bottom: Float = 0.8f,
+    val shapeType: RoiShapeType = RoiShapeType.RECTANGLE,
+    val polygonPoints: List<NormalizedPoint> = emptyList()
 ) {
     fun clamped(minSize: Float = 0.06f): NormalizedRect {
+        val clampedPts = if (polygonPoints.isNotEmpty()) {
+            polygonPoints.map { NormalizedPoint(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f)) }
+        } else {
+            emptyList()
+        }
         val l = left.coerceIn(0f, 1f - minSize)
         val t = top.coerceIn(0f, 1f - minSize)
         val r = right.coerceIn(l + minSize, 1f)
         val b = bottom.coerceIn(t + minSize, 1f)
-        return NormalizedRect(l, t, r, b)
+        return NormalizedRect(l, t, r, b, shapeType, clampedPts)
     }
 
     fun toPixelBounds(width: Int, height: Int): PixelBounds {
@@ -46,6 +66,59 @@ data class NormalizedRect(
         val x1 = (norm.right * width).toInt().coerceIn(x0 + 2, width)
         val y1 = (norm.bottom * height).toInt().coerceIn(y0 + 2, height)
         return PixelBounds(x0, y0, x1, y1)
+    }
+
+    fun containsNormalized(nx: Float, ny: Float): Boolean {
+        if (nx < left || nx > right || ny < top || ny > bottom) return false
+        return when (shapeType) {
+            RoiShapeType.RECTANGLE -> true
+            RoiShapeType.ELLIPSE -> {
+                val rx = ((right - left) * 0.5f).coerceAtLeast(1e-4f)
+                val ry = ((bottom - top) * 0.5f).coerceAtLeast(1e-4f)
+                val cx = (left + right) * 0.5f
+                val cy = (top + bottom) * 0.5f
+                val dx = (nx - cx) / rx
+                val dy = (ny - cy) / ry
+                (dx * dx + dy * dy) <= 1.0f
+            }
+            RoiShapeType.POLYGON_ROPE -> {
+                if (polygonPoints.size < 3) return true
+                var inside = false
+                var j = polygonPoints.lastIndex
+                for (i in polygonPoints.indices) {
+                    val pi = polygonPoints[i]
+                    val pj = polygonPoints[j]
+                    val crossesY = (pi.y > ny) != (pj.y > ny)
+                    if (crossesY) {
+                        val intersectX = pj.x + (ny - pj.y) * (pi.x - pj.x) / ((pi.y - pj.y).takeIf { it != 0f } ?: 1e-6f)
+                        if (nx < intersectX) inside = !inside
+                    }
+                    j = i
+                }
+                inside
+            }
+        }
+    }
+
+    companion object {
+        fun fromPolygon(points: List<NormalizedPoint>, minSize: Float = 0.06f): NormalizedRect {
+            if (points.size < 3) {
+                return NormalizedRect(shapeType = RoiShapeType.POLYGON_ROPE).clamped(minSize)
+            }
+            val cleaned = points.map { NormalizedPoint(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f)) }
+            val minX = cleaned.minOf { it.x }
+            val maxX = cleaned.maxOf { it.x }
+            val minY = cleaned.minOf { it.y }
+            val maxY = cleaned.maxOf { it.y }
+            return NormalizedRect(
+                left = minX,
+                top = minY,
+                right = maxOf(maxX, minX + minSize).coerceAtMost(1f),
+                bottom = maxOf(maxY, minY + minSize).coerceAtMost(1f),
+                shapeType = RoiShapeType.POLYGON_ROPE,
+                polygonPoints = cleaned
+            ).clamped(minSize)
+        }
     }
 }
 
@@ -86,6 +159,7 @@ data class MicroMotionStats(
 
 @Serializable
 data class ComparisonSettings(
+    val useSingleVideoSource: Boolean = false,
     val threshold: Int = 25,
     val scanEveryFrame: Boolean = true,
     val samplingIntervalMs: Long = 500L,

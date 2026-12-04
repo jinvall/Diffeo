@@ -87,7 +87,9 @@ import com.example.domain.model.AnalysisProgress
 import com.example.domain.model.AnalysisRegionMode
 import com.example.domain.model.AnalysisStatus
 import com.example.domain.model.ComparisonSettings
+import com.example.domain.model.NormalizedPoint
 import com.example.domain.model.NormalizedRect
+import com.example.domain.model.RoiShapeType
 import com.example.domain.model.VideoMetadata
 import com.example.ui.WorkspaceUiState
 import com.example.ui.components.ReferenceVideoPreview
@@ -283,10 +285,59 @@ fun WorkspaceScreen(
                 }
             }
 
+            // Video Source Mode: Two Videos vs Single Video Self-Scan
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "VIDEO SOURCE MODE",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = !settings.useSingleVideoSource,
+                                onClick = { onUpdateSettings { it.copy(useSingleVideoSource = false) } },
+                                label = { Text("Two Videos (Ref vs Comp)") },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("source_mode_dual_chip")
+                            )
+                            FilterChip(
+                                selected = settings.useSingleVideoSource,
+                                onClick = { onUpdateSettings { it.copy(useSingleVideoSource = true) } },
+                                label = { Text("Single Video Scan") },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("source_mode_single_chip")
+                            )
+                        }
+                        Text(
+                            text = if (settings.useSingleVideoSource) {
+                                "Single-Video Mode compares your locked baseline frame against all other frames in the same video—ideal for stationary butt-joint monitoring."
+                            } else {
+                                "Two-Video Mode compares a baseline frame from Video 1 against frames throughout Video 2."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             // Step 1: REFERENCE VIDEO
             item {
                 VideoSelectorCard(
-                    sectionTag = stringResource(R.string.reference_video_label),
+                    sectionTag = if (settings.useSingleVideoSource) "TARGET VIDEO (SINGLE SOURCE)" else stringResource(R.string.reference_video_label),
                     buttonLabel = if (state.referenceVideo == null) {
                         stringResource(R.string.select_reference_video)
                     } else {
@@ -521,19 +572,38 @@ fun WorkspaceScreen(
                 }
             }
 
-            // Step 3: COMPARISON VIDEO
-            item {
-                VideoSelectorCard(
-                    sectionTag = stringResource(R.string.comparison_video_label),
-                    buttonLabel = if (state.comparisonVideo == null) {
-                        stringResource(R.string.select_comparison_video)
-                    } else {
-                        stringResource(R.string.change_video)
-                    },
-                    metadata = state.comparisonVideo,
-                    buttonTestTag = "select_comparison_video_button",
-                    onPickVideo = { comparisonPickerLauncher.launch(videoMimeFilter) }
-                )
+            // Step 3: COMPARISON VIDEO (or Single-Video indicator)
+            if (!settings.useSingleVideoSource) {
+                item {
+                    VideoSelectorCard(
+                        sectionTag = stringResource(R.string.comparison_video_label),
+                        buttonLabel = if (state.comparisonVideo == null) {
+                            stringResource(R.string.select_comparison_video)
+                        } else {
+                            stringResource(R.string.change_video)
+                        },
+                        metadata = state.comparisonVideo,
+                        buttonTestTag = "select_comparison_video_button",
+                        onPickVideo = { comparisonPickerLauncher.launch(videoMimeFilter) }
+                    )
+                }
+            } else if (state.referenceVideo?.isSupported == true) {
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("single_video_active_banner")
+                    ) {
+                        Text(
+                            text = "Single-Video Mode active: scanning \"${state.referenceVideo.displayName}\" against your locked baseline frame.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
             }
 
             // Step 3B: INSPECTION REGION & BUTT-JOINT MICRO-MOVEMENT
@@ -552,7 +622,7 @@ fun WorkspaceScreen(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "Focus on a selected region or place Zone A and Zone B on opposite sides of a butt joint to detect sub-pixel slip independently of camera shake.",
+                            text = "Crop a box, place a circle/oval, or draw a freehand rope around a single region or both sides of a butt joint (Zone A vs Zone B).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -579,6 +649,14 @@ fun WorkspaceScreen(
                                     regionMode = settings.regionMode,
                                     primaryRoi = settings.primaryRoi,
                                     secondaryRoi = settings.secondaryRoi,
+                                    onSelectShapeType = { shape ->
+                                        onUpdateSettings { s ->
+                                            s.copy(
+                                                primaryRoi = s.primaryRoi.copy(shapeType = shape),
+                                                secondaryRoi = s.secondaryRoi.copy(shapeType = shape)
+                                            )
+                                        }
+                                    },
                                     onUpdatePrimaryRoi = { rect ->
                                         onUpdateSettings { it.copy(primaryRoi = rect) }
                                     },
@@ -586,18 +664,52 @@ fun WorkspaceScreen(
                                         onUpdateSettings { it.copy(secondaryRoi = rect) }
                                     },
                                     onPresetVerticalJoint = {
-                                        onUpdateSettings {
-                                            it.copy(
-                                                primaryRoi = NormalizedRect(0.15f, 0.20f, 0.47f, 0.80f),
-                                                secondaryRoi = NormalizedRect(0.53f, 0.20f, 0.85f, 0.80f)
+                                        onUpdateSettings { s ->
+                                            val shape = s.primaryRoi.shapeType
+                                            val pA = if (shape == RoiShapeType.POLYGON_ROPE) {
+                                                listOf(
+                                                    NormalizedPoint(0.15f, 0.20f),
+                                                    NormalizedPoint(0.47f, 0.20f),
+                                                    NormalizedPoint(0.47f, 0.80f),
+                                                    NormalizedPoint(0.15f, 0.80f)
+                                                )
+                                            } else emptyList()
+                                            val pB = if (shape == RoiShapeType.POLYGON_ROPE) {
+                                                listOf(
+                                                    NormalizedPoint(0.53f, 0.20f),
+                                                    NormalizedPoint(0.85f, 0.20f),
+                                                    NormalizedPoint(0.85f, 0.80f),
+                                                    NormalizedPoint(0.53f, 0.80f)
+                                                )
+                                            } else emptyList()
+                                            s.copy(
+                                                primaryRoi = NormalizedRect(0.15f, 0.20f, 0.47f, 0.80f, shape, pA),
+                                                secondaryRoi = NormalizedRect(0.53f, 0.20f, 0.85f, 0.80f, shape, pB)
                                             )
                                         }
                                     },
                                     onPresetHorizontalJoint = {
-                                        onUpdateSettings {
-                                            it.copy(
-                                                primaryRoi = NormalizedRect(0.20f, 0.15f, 0.80f, 0.47f),
-                                                secondaryRoi = NormalizedRect(0.20f, 0.53f, 0.80f, 0.85f)
+                                        onUpdateSettings { s ->
+                                            val shape = s.primaryRoi.shapeType
+                                            val pA = if (shape == RoiShapeType.POLYGON_ROPE) {
+                                                listOf(
+                                                    NormalizedPoint(0.20f, 0.15f),
+                                                    NormalizedPoint(0.80f, 0.15f),
+                                                    NormalizedPoint(0.80f, 0.47f),
+                                                    NormalizedPoint(0.20f, 0.47f)
+                                                )
+                                            } else emptyList()
+                                            val pB = if (shape == RoiShapeType.POLYGON_ROPE) {
+                                                listOf(
+                                                    NormalizedPoint(0.20f, 0.53f),
+                                                    NormalizedPoint(0.80f, 0.53f),
+                                                    NormalizedPoint(0.80f, 0.85f),
+                                                    NormalizedPoint(0.20f, 0.85f)
+                                                )
+                                            } else emptyList()
+                                            s.copy(
+                                                primaryRoi = NormalizedRect(0.20f, 0.15f, 0.80f, 0.47f, shape, pA),
+                                                secondaryRoi = NormalizedRect(0.20f, 0.53f, 0.80f, 0.85f, shape, pB)
                                             )
                                         }
                                     }
@@ -609,7 +721,7 @@ fun WorkspaceScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = "Select and preview a reference video above to position Zone A / Zone B directly on your frame.",
+                                        text = "Select and preview a video above to crop, place a circle, or draw a freehand rope directly on your frame.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(12.dp)
@@ -867,7 +979,7 @@ fun WorkspaceScreen(
 
                         val readyToStart = state.referenceVideo?.isSupported == true &&
                             state.confirmedReferenceTimestampMs != null &&
-                            state.comparisonVideo?.isSupported == true &&
+                            (settings.useSingleVideoSource || state.comparisonVideo?.isSupported == true) &&
                             activeProgress?.status != AnalysisStatus.RUNNING
 
                         Button(
@@ -902,7 +1014,7 @@ fun WorkspaceScreen(
                             val hint = when {
                                 state.referenceVideo == null -> "1. Select a reference video."
                                 state.confirmedReferenceTimestampMs == null -> "2. Lock a reference frame using \"Use Current Frame as Reference\"."
-                                state.comparisonVideo == null -> "3. Select a comparison video."
+                                !settings.useSingleVideoSource && state.comparisonVideo == null -> "3. Select a comparison video or switch to Single Video Scan."
                                 else -> "Processing already active."
                             }
                             Text(

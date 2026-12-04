@@ -12,10 +12,11 @@
   - Preserves raw difference bytes independently of visualization.
 - **Cumulative Change Map:** Logical OR accumulation across every analyzed frame, maintaining unique changed-pixel counts, percentages, and earliest detection timestamps per region.
 - **Optional Alignment & Brightness Normalization:** Coarse-to-fine ZNCC translational registration (`ImageAligner`) and median-luma exposure compensation (`BrightnessNormalizer`). The reference image is never silently altered, and alignment failures are explicitly reported.
-- **Interactive Region-of-Interest (ROI) & Butt-Joint Micro-Movement Engine:**
+- **Optional Single-Video or Two-Video Mode:** Scan frames within a single stationary video against any baseline frame, or compare across two separate recordings.
+- **Interactive Region-of-Interest (ROI), Shape & Freehand Rope Butt-Joint Engine:**
   - Three inspection modes: **Full Frame**, **Selected Region**, and **Joint (A vs B)**.
-  - Drag-and-resize ROI overlay (`RoiSelectorOverlay`) with 1-tap **Split Vertical Joint** and **Split Horizontal Joint** presets directly over the reference frame.
-  - Coarse-to-fine continuous bilinear ZNCC tracking (`MicroMotionAnalyzer`) resolves sub-pixel shifts (`< 0.05 px`) inside each zone and computes relative piece-to-piece movement (`dxB - dxA`, `dyB - dyA`) to separate true joint slip from shared camera vibration.
+  - Three ROI shape tools (`RoiMaskHelper` & `RoiSelectorOverlay`): **Crop / Box** (drag & resize rectangle), **Circle / Oval** (drag & resize ellipse), and **Freehand Rope** (draw closed polygon loops with your finger directly around Zone A and Zone B), plus 1-tap **Split Vertical Joint** and **Split Horizontal Joint** presets.
+  - Coarse-to-fine continuous bilinear ZNCC tracking (`MicroMotionAnalyzer`) operates strictly inside the selected shape/rope masks, resolving sub-pixel shifts (`< 0.05 px`) inside each zone and computing relative piece-to-piece movement (`dxB - dxA`, `dyB - dyA`) to separate true joint slip from shared camera vibration.
   - Optional native-resolution ROI processing (up to `1920p`), configurable micro-motion alert threshold (`0.05–2.00 px`), and visual diff gain amplification (`1x / 4x / 8x`) in the Inspector.
 - **Background Processing & Checkpointing:** WorkManager `CoroutineWorker` with `dataSync` foreground notification, ETA estimation, pause/resume checkpointing, and cancellation.
 - **Results Inspector & Exports:** Pinch-to-zoom/pan viewer across 6 views (Reference, Comparison, Absolute Diff, Binary Mask, Color Overlay, Cumulative Map), `Changed Only` and `Micro-Motion` frame filters, Room history persistence, and SAF exports for PNGs (with crisp Cyan/Amber ROI overlays), H.264 MP4 annotated video (`MediaCodec` + `MediaMuxer`), CSV, JSON, and self-contained HTML reports.
@@ -82,8 +83,8 @@ Release APK signing requires `KEYSTORE_PATH`, `STORE_PASSWORD`, and `KEY_PASSWOR
 
 ## Testing Results
 
-Executed `gradle :app:testDebugUnitTest`: **21 tests completed, 0 failed** (`BUILD SUCCESSFUL`).
-- `PixelDiffEngineTest` (13 tests): identical images, single-pixel diff, threshold boundaries, RGB max-channel diff, resolution mismatch normalization, cumulative logical OR + GZIP round-trip, ROI-scoped cumulative percentage, ROI-scoped pixel diff masking, sub-pixel shift estimation (`±0.08 px`), Dual-Joint ROI isolation of piece-to-piece slip under shared camera vibration, region detection bounds/filtering, ZNCC image alignment & flat-image failure diagnostic, pipeline integration.
-- `ExportAndFormatTest` (2 tests): timestamp parsing/validation, CSV/JSON/HTML report generation including ROI & micro-motion telemetry.
-- `ExampleRobolectricTest` (5 tests): app name resource, Compose UI navigation & ROI mode controls across tabs, corrupt/unsupported video handling, decoder failure exception handling, Room persistence (including `MicroMotionStats` round-trip) + WorkManager worker failure & cancellation bus.
+Executed `gradle :app:testDebugUnitTest`: **23 tests completed, 0 failed** (`BUILD SUCCESSFUL`).
+- `PixelDiffEngineTest` (15 tests): identical images, single-pixel diff, threshold boundaries, RGB max-channel diff, resolution mismatch normalization, cumulative logical OR + GZIP round-trip, ROI-scoped cumulative percentage, ROI-scoped pixel diff masking, Circle/Ellipse & Freehand Rope polygon masks, distraction-isolated Freehand Rope dual-joint tracking, sub-pixel shift estimation (`±0.08 px`), Dual-Joint ROI isolation of piece-to-piece slip under shared camera vibration, region detection bounds/filtering, ZNCC image alignment & flat-image failure diagnostic, pipeline integration.
+- `ExportAndFormatTest` (2 tests): timestamp parsing/validation, CSV/JSON/HTML report generation including single-video, ROI shape, and micro-motion telemetry.
+- `ExampleRobolectricTest` (5 tests): app name resource, Compose UI navigation + single-video/ROI mode controls across tabs, corrupt/unsupported video handling, decoder failure exception handling, Room persistence (including `MicroMotionStats` round-trip) + WorkManager worker failure & cancellation bus.
 - `ExampleUnitTest` (1 test): baseline unit test.

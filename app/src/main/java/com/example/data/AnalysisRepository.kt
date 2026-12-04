@@ -17,6 +17,7 @@ import com.example.domain.model.ExportLocationRecord
 import com.example.domain.model.FrameDiffStats
 import com.example.domain.model.MicroMotionStats
 import com.example.domain.model.VideoMetadata
+import com.example.processing.RoiMaskHelper
 import com.example.storage.ArtifactStorage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -69,14 +70,7 @@ class AnalysisRepository(
         analysisHeight: Int,
         settings: ComparisonSettings
     ): Long {
-        val evaluatedPixels = when (settings.regionMode) {
-            AnalysisRegionMode.FULL_FRAME -> analysisWidth * analysisHeight
-            AnalysisRegionMode.SINGLE_ROI -> settings.primaryRoi.toPixelBounds(analysisWidth, analysisHeight).pixelCount
-            AnalysisRegionMode.DUAL_JOINT_ROI -> (
-                settings.primaryRoi.toPixelBounds(analysisWidth, analysisHeight).pixelCount +
-                    settings.secondaryRoi.toPixelBounds(analysisWidth, analysisHeight).pixelCount
-                ).coerceAtMost(analysisWidth * analysisHeight)
-        }
+        val evaluatedPixels = RoiMaskHelper.computeEvaluatedPixelCount(analysisWidth, analysisHeight, settings)
         val emptySummary = CumulativeChangeSummary(
             totalPixels = evaluatedPixels,
             cumulativeChangedPixels = 0,

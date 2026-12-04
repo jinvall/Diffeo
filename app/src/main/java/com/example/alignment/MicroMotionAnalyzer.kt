@@ -4,8 +4,10 @@ import com.example.domain.model.AnalysisRegionMode
 import com.example.domain.model.ComparisonSettings
 import com.example.domain.model.MicroMotionStats
 import com.example.domain.model.PixelBounds
+import com.example.domain.model.RoiShapeType
 import com.example.domain.model.SubPixelShift
 import com.example.processing.PixelBuffer
+import com.example.processing.RoiMaskHelper
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.hypot
@@ -37,11 +39,17 @@ object MicroMotionAnalyzer {
         val w = reference.width
         val h = reference.height
         val primaryBounds = settings.primaryRoi.toPixelBounds(w, h)
-        val primaryShift = measureSubPixelShift(reference, comparison, primaryBounds)
+        val primaryMask = if (settings.primaryRoi.shapeType != RoiShapeType.RECTANGLE) {
+            RoiMaskHelper.buildMaskForRect(settings.primaryRoi, w, h)
+        } else null
+        val primaryShift = measureSubPixelShift(reference, comparison, primaryBounds, roiMask = primaryMask)
 
         return if (settings.regionMode == AnalysisRegionMode.DUAL_JOINT_ROI) {
             val secondaryBounds = settings.secondaryRoi.toPixelBounds(w, h)
-            val secondaryShift = measureSubPixelShift(reference, comparison, secondaryBounds)
+            val secondaryMask = if (settings.secondaryRoi.shapeType != RoiShapeType.RECTANGLE) {
+                RoiMaskHelper.buildMaskForRect(settings.secondaryRoi, w, h)
+            } else null
+            val secondaryShift = measureSubPixelShift(reference, comparison, secondaryBounds, roiMask = secondaryMask)
 
             if (primaryShift.success && secondaryShift.success) {
                 val relDx = secondaryShift.dx - primaryShift.dx
@@ -81,7 +89,8 @@ object MicroMotionAnalyzer {
         reference: PixelBuffer,
         comparison: PixelBuffer,
         roi: PixelBounds,
-        maxSearchPx: Int = 10
+        maxSearchPx: Int = 10,
+        roiMask: BooleanArray? = null
     ): SubPixelShift {
         val w = reference.width
         val h = reference.height
@@ -98,7 +107,7 @@ object MicroMotionAnalyzer {
         val compPx = comparison.pixels
 
         val stride = (maxOf(roi.width, roi.height) / 64).coerceAtLeast(1)
-        val variance = estimateRoiVariance(refPx, w, roi, stride)
+        val variance = estimateRoiVariance(refPx, w, roi, stride, roiMask)
         if (variance < MIN_VARIANCE) {
             return SubPixelShift(
                 success = false,
@@ -117,7 +126,7 @@ object MicroMotionAnalyzer {
         while (dy <= boundedMax) {
             var dx = -boundedMax
             while (dx <= boundedMax) {
-                val c = computeRoiZnccInt(refPx, compPx, w, h, roi, stride, dx, dy)
+                val c = computeRoiZnccInt(refPx, compPx, w, h, roi, stride, dx, dy, roiMask)
                 val distSq = dx * dx + dy * dy
                 val bestDistSq = bestDx * bestDx + bestDy * bestDy
                 if (c > bestCorr + 0.001f || (abs(c - bestCorr) <= 0.001f && distSq < bestDistSq)) {
@@ -139,7 +148,7 @@ object MicroMotionAnalyzer {
             if (ry < -boundedMax || ry > boundedMax) continue
             for (rx in (bestDx - coarseStep)..(bestDx + coarseStep)) {
                 if (rx < -boundedMax || rx > boundedMax) continue
-                val c = computeRoiZnccInt(refPx, compPx, w, h, roi, fineStride, rx, ry)
+                val c = computeRoiZnccInt(refPx, compPx, w, h, roi, fineStride, rx, ry, roiMask)
                 val distSq = rx * rx + ry * ry
                 val bestDistSq = intDx * intDx + intDy * intDy
                 if (c > intCorr + 0.001f || (abs(c - intCorr) <= 0.001f && distSq < bestDistSq)) {
@@ -173,7 +182,7 @@ object MicroMotionAnalyzer {
                 for (ix in -3..3) {
                     val candDx = centerDx + ix * step
                     if (abs(candDx) > boundedMax) continue
-                    val c = computeRoiZnccSubPixel(refPx, compPx, w, h, roi, fineStride, candDx, candDy)
+                    val c = computeRoiZnccSubPixel(refPx, compPx, w, h, roi, fineStride, candDx, candDy, roiMask)
                     if (c > subCorr + 1e-6f) {
                         subCorr = c
                         subDx = candDx
@@ -202,7 +211,8 @@ object MicroMotionAnalyzer {
         pixels: IntArray,
         w: Int,
         roi: PixelBounds,
-        stride: Int
+        stride: Int,
+        roiMask: BooleanArray?
     ): Double {
         var sum = 0.0
         var sumSq = 0.0
@@ -212,10 +222,13 @@ object MicroMotionAnalyzer {
             val row = y * w
             var x = roi.left
             while (x < roi.right) {
-                val l = luma(pixels[row + x]).toDouble()
-                sum += l
-                sumSq += l * l
-                n++
+                val idx = row + x
+                if (roiMask == null || roiMask[idx]) {
+                    val l = luma(pixels[idx]).toDouble()
+                    sum += l
+                    sumSq += l * l
+                    n++
+                }
                 x += stride
             }
             y += stride
@@ -233,7 +246,8 @@ object MicroMotionAnalyzer {
         roi: PixelBounds,
         stride: Int,
         dx: Int,
-        dy: Int
+        dy: Int,
+        roiMask: BooleanArray?
     ): Float {
         var sumA = 0.0
         var sumB = 0.0
@@ -250,9 +264,10 @@ object MicroMotionAnalyzer {
                 val rowB = sy * w
                 var x = roi.left
                 while (x < roi.right) {
+                    val idxA = rowA + x
                     val sx = x + dx
-                    if (sx in 0 until w) {
-                        val a = luma(refPx[rowA + x]).toDouble()
+                    if (sx in 0 until w && (roiMask == null || roiMask[idxA])) {
+                        val a = luma(refPx[idxA]).toDouble()
                         val b = luma(compPx[rowB + sx]).toDouble()
                         sumA += a
                         sumB += b
@@ -277,7 +292,8 @@ object MicroMotionAnalyzer {
         roi: PixelBounds,
         stride: Int,
         dx: Float,
-        dy: Float
+        dy: Float,
+        roiMask: BooleanArray?
     ): Float {
         var sumA = 0.0
         var sumB = 0.0
@@ -302,14 +318,15 @@ object MicroMotionAnalyzer {
 
                 var x = roi.left
                 while (x < roi.right) {
+                    val idxA = rowA + x
                     val fx = x + dx
                     val x0 = floor(fx).toInt()
-                    if (x0 in 0..maxX) {
+                    if (x0 in 0..maxX && (roiMask == null || roiMask[idxA])) {
                         val wx = (fx - x0).toDouble()
                         val invWx = 1.0 - wx
                         val x1 = (x0 + 1).coerceAtMost(w - 1)
 
-                        val a = luma(refPx[rowA + x]).toDouble()
+                        val a = luma(refPx[idxA]).toDouble()
                         val l00 = luma(compPx[rowB0 + x0]).toDouble()
                         val l10 = luma(compPx[rowB0 + x1]).toDouble()
                         val l01 = luma(compPx[rowB1 + x0]).toDouble()

@@ -77,6 +77,7 @@ object PixelDiffEngine {
         comparison: PixelBuffer,
         threshold: Int,
         activeRegions: List<PixelBounds>? = null,
+        roiMask: BooleanArray? = null,
         reuseRawDiff: ByteArray? = null,
         reuseBinaryMask: ByteArray? = null
     ): PixelDiffResult {
@@ -106,7 +107,30 @@ object PixelDiffEngine {
         var maxDiff = 0
         var evaluatedPixels = 0
 
-        if (activeRegions.isNullOrEmpty()) {
+        if (roiMask != null && roiMask.size == total) {
+            rawDiff.fill(0)
+            mask.fill(0)
+            for (i in 0 until total) {
+                if (!roiMask[i]) continue
+                evaluatedPixels++
+                val p1 = refPixels[i]
+                val p2 = compPixels[i]
+                val d = max(
+                    abs(((p1 ushr 16) and 0xFF) - ((p2 ushr 16) and 0xFF)),
+                    max(
+                        abs(((p1 ushr 8) and 0xFF) - ((p2 ushr 8) and 0xFF)),
+                        abs((p1 and 0xFF) - (p2 and 0xFF))
+                    )
+                )
+                rawDiff[i] = d.toByte()
+                sumDiff += d
+                if (d > maxDiff) maxDiff = d
+                if (d > clampedThreshold) {
+                    mask[i] = 1
+                    changedCount++
+                }
+            }
+        } else if (activeRegions.isNullOrEmpty()) {
             evaluatedPixels = total
             for (i in 0 until total) {
                 val p1 = refPixels[i]
