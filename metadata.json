@@ -1,0 +1,6 @@
+{
+  "name": "Video Pixel Diff",
+  "description": "Offline pixel-level comparison of a reference video frame against a comparison video with cumulative change mapping, optional alignment, and full export reporting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

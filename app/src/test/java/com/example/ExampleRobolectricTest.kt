@@ -1,0 +1,167 @@
+package com.example
+
+import android.content.Context
+import android.net.Uri
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.work.ListenableWorker
+import androidx.work.testing.TestListenableWorkerBuilder
+import androidx.work.workDataOf
+import com.example.data.AnalysisRepository
+import com.example.data.local.AnalysisDatabase
+import com.example.decoding.MediaCodecFrameDecoder
+import com.example.decoding.VideoDecodeException
+import com.example.decoding.VideoMetadataExtractor
+import com.example.domain.model.AnalysisStatus
+import com.example.domain.model.ComparisonSettings
+import com.example.domain.model.FrameDiffStats
+import com.example.domain.model.VideoMetadata
+import com.example.storage.ArtifactStorage
+import com.example.workers.AnalysisControlBus
+import com.example.workers.VideoComparisonWorker
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class ExampleRobolectricTest {
+
+    @get:Rule
+    val composeTestRule = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun `read app name from context`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val appName = context.getString(R.string.app_name)
+        assertEquals("Video Pixel Diff", appName)
+    }
+
+    @Test
+    fun `ui navigation across workspace inspector history and settings works`() {
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("select_reference_video_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("select_comparison_video_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("workspace_list")
+            .performScrollToNode(hasTestTag("start_comparison_button"))
+        composeTestRule.onNodeWithTag("start_comparison_button").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("nav_inspector").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("nav_history").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("nav_settings").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("reset_settings_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun `unsupported video file returns graceful metadata error`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val bogusFile = File(context.cacheDir, "corrupt_video.mp4").apply {
+            writeBytes(byteArrayOf(0x00, 0x01, 0x02, 0x03, 0x04))
+        }
+        val meta = VideoMetadataExtractor.extract(context, Uri.fromFile(bogusFile))
+        assertFalse(meta.isSupported)
+        assertNotNull(meta.supportError)
+        bogusFile.delete()
+    }
+
+    @Test
+    fun `decoder failure throws VideoDecodeException on invalid source`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val invalidFile = File(context.cacheDir, "missing_not_real.mp4")
+        var thrown = false
+        try {
+            MediaCodecFrameDecoder.decodeSingleFrame(context, Uri.fromFile(invalidFile), 0L)
+        } catch (e: VideoDecodeException) {
+            thrown = true
+        }
+        assertTrue(thrown)
+    }
+
+    @Test
+    fun `room persistence and worker cancellation behave cleanly`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AnalysisDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val storage = ArtifactStorage(context)
+        val repo = AnalysisRepository(db.analysisDao(), storage)
+
+        val dummyMeta = VideoMetadata(
+            uriString = "file:///nonexistent.mp4",
+            displayName = "sample.mp4",
+            durationMs = 5000L,
+            width = 320,
+            height = 240,
+            frameRate = 30f,
+            codec = "H.264",
+            mimeType = "video/avc",
+            fileSizeBytes = 1000L,
+            isSupported = true
+        )
+
+        val id = repo.createInitialRun(
+            analysisName = "Test Run",
+            referenceVideo = dummyMeta,
+            comparisonVideo = dummyMeta,
+            referenceTimestampMs = 0L,
+            analysisWidth = 320,
+            analysisHeight = 240,
+            settings = ComparisonSettings()
+        )
+        repo.saveFrameBatch(
+            id,
+            listOf(
+                FrameDiffStats(
+                    frameIndex = 0,
+                    timestampMs = 0L,
+                    changedPixels = 12,
+                    totalPixels = 76800,
+                    changedPercentage = 0.015,
+                    averageDifference = 0.2,
+                    maxDifference = 40,
+                    detectedRegionCount = 1
+                )
+            )
+        )
+        val loaded = repo.getRunDetail(id)
+        assertNotNull(loaded)
+        assertEquals(1, loaded!!.frames.size)
+        assertEquals(12, loaded.frames[0].changedPixels)
+
+        // Worker with missing analysisId fails gracefully
+        val badWorker = TestListenableWorkerBuilder<VideoComparisonWorker>(context)
+            .setInputData(workDataOf(VideoComparisonWorker.KEY_ANALYSIS_ID to -1L))
+            .build()
+        val workerRes = badWorker.doWork()
+        assertEquals(ListenableWorker.Result.failure()::class.java, workerRes::class.java)
+
+        // ControlBus cancellation flag check
+        AnalysisControlBus.requestCancel(id)
+        assertTrue(AnalysisControlBus.isCancelled(id))
+        AnalysisControlBus.resetFlags(id)
+        assertFalse(AnalysisControlBus.isCancelled(id))
+
+        repo.deleteRun(id)
+        assertEquals(null, repo.getRunDetail(id))
+        db.close()
+    }
+}
